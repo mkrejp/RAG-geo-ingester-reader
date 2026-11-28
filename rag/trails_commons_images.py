@@ -1,195 +1,189 @@
-"""Extract Wikimedia Commons images from document markdown and metadata."""
+"""Extract Wikimedia Commons images from RAG markdown (Trails ``commons_ref`` parity).
+
+Parsing and normalization intentionally mirror
+``src/trails_assemblage/services/commons_ref.py`` on TrailsAssemblage PR #73 so
+``commons_file``, ``license``, and ``author`` match the importer backfill.
+"""
 
 from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Mapping
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 from rag.storage import DocumentMeta
 
-_COMMONS_FILE_PAGE_RE = re.compile(
-    r"(?:https?://)?(?:commons\.wikimedia\.org/wiki/|"
-    r"commons\.wikimedia\.org/w/index\.php\?title=)"
-    r"File:([^\s\]\)\"'<>]+)",
-    re.IGNORECASE,
-)
-_COMMONS_FILE_MARKDOWN_RE = re.compile(
-    r"(?<![\w/])File:([^\s\]\)\"'<>]+)",
-    re.IGNORECASE,
-)
-_UPLOAD_WIKIMEDIA_RE = re.compile(
-    r"https?://upload\.wikimedia\.org/wikipedia/commons/[^\s\]\)\"'<>]+",
-    re.IGNORECASE,
-)
-_LICENSE_LINE_RE = re.compile(
-    r"\bCC\s*BY(?:-SA|-NC|-ND)?(?:\s+(?:SA|NC|ND))?\s*[\d.]+\b",
-    re.IGNORECASE,
-)
-_AUTHOR_LABEL_RE = re.compile(
-    r"(?:^|\n)\s*(?:Author|Autor|By)\s*:\s*([^\n,;]+)",
+COMMONS_FILE_PAGE_PREFIX = "https://commons.wikimedia.org/wiki/File:"
+
+_COMMONS_LINE_RE = re.compile(
+    r"^\s*[-*]\s*Commons:\s*(.+?)\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
+_FILE_URL_RE = re.compile(
+    r"https?://commons\.wikimedia\.org/wiki/File:([^\s\]\|<>]+)",
+    re.IGNORECASE,
+)
+_FILE_WIKI_RE = re.compile(r"\[\[(?:File|Soubor):([^\]|]+)", re.IGNORECASE)
+_AUTHOR_LICENCE_RE = re.compile(
+    r"^\s*[-*]\s*Autor\s*/\s*licen[cs]e:\s*(.+?)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_LICENCE_ONLY_RE = re.compile(
+    r"^\s*[-*]\s*Licen[cs]e:\s*(.+?)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_AUTHOR_ONLY_RE = re.compile(
+    r"^\s*[-*]\s*(?:Autor|Author):\s*(.+?)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_LICENCE_TEXT_RE = re.compile(
+    r"^(?:CC0\b|CC[\s-]*BY\b|PD\b|PD-|public\s+domain|volné\s+dílo|GFDL\b)",
+    re.IGNORECASE,
+)
+_CC_LICENCE_RE = re.compile(
+    r"^CC[\s-]*BY((?:[\s-]*(?:SA|NC|ND))*)[\s-]*(\d(?:\.\d)?)\s*$",
+    re.IGNORECASE,
+)
+_IMAGE_EXT_RE = re.compile(
+    r"\.(?:jpe?g|png|webp|gif|tif{1,2}|svg)$",
+    re.IGNORECASE,
+)
 
-_LICENSE_ID_TO_DISPLAY: dict[str, str] = {
-    "CC-BY-SA-4.0": "CC BY-SA 4.0",
-    "CC-BY-4.0": "CC BY 4.0",
-    "CC-BY-SA-3.0": "CC BY-SA 3.0",
-    "CC-BY-3.0": "CC BY 3.0",
-    "CC0-1.0": "CC0 1.0",
-}
+
+@dataclass(frozen=True, slots=True)
+class CommonsRef:
+    """A Commons file reference aligned with Trails ``CommonsRef``."""
+
+    filename: str
+    page_url: str
+    license: str | None = None
+    attribution: str | None = None
 
 
-def _normalize_commons_filename(raw: str) -> str:
-    """Return a decoded Commons file title (spaces preserved)."""
-    text = unquote(raw.strip())
-    text = text.removeprefix("File:")
-    return text.strip()
+def normalize_commons_filename(value: str) -> str | None:
+    """Return a Commons File: basename, or None when the value is not a file."""
+    raw = unicodedata.normalize("NFC", unquote((value or "").strip()))
+    if not raw:
+        return None
+    raw = raw.replace("\\", "/")
+    raw = raw.rsplit("/", 1)[-1]
+    lowered = raw.casefold()
+    for prefix in ("file:", "soubor:"):
+        if lowered.startswith(prefix):
+            raw = raw[len(prefix) :].lstrip()
+            lowered = raw.casefold()
+    raw = raw.replace("_", " ").strip()
+    raw = raw.replace(" ", "_")
+    if not raw or ".." in raw:
+        return None
+    if not _IMAGE_EXT_RE.search(raw):
+        return None
+    return raw
 
 
-def _commons_wiki_url(filename: str) -> str:
+def commons_file_page_url(filename: str) -> str:
     """Return the canonical Commons File: page URL."""
-    safe = filename.replace(" ", "_")
-    return f"https://commons.wikimedia.org/wiki/File:{safe}"
+    return COMMONS_FILE_PAGE_PREFIX + quote(filename, safe=":(),'-")
 
 
-def _license_url(license_display: str | None) -> str | None:
-    """Map a human licence string to a canonical URL when known."""
-    if not license_display:
+def split_author_licence(raw: str | None) -> tuple[str | None, str | None]:
+    """Split ``Author / CC BY-SA 4.0`` into attribution and licence."""
+    text = (raw or "").strip()
+    if not text:
+        return None, None
+    if " / " in text:
+        left, right = text.rsplit(" / ", 1)
+        author_out = left.strip() or None
+        licence_out = right.strip() or None
+        return author_out, licence_out
+    if "/" in text:
+        author, licence = text.rsplit("/", 1)
+        return (author.strip() or None, licence.strip() or None)
+    if looks_like_licence(text):
+        return None, text
+    return text, None
+
+
+def looks_like_licence(text: str | None) -> bool:
+    """True when ``text`` reads as a licence (CC BY-SA 4.0, CC0, PD, …)."""
+    return bool(text and _LICENCE_TEXT_RE.match(text.strip()))
+
+
+def licence_url(licence: str | None) -> str | None:
+    """Return the canonical deed URL for CC / CC0 / PD-mark licences, or None."""
+    text = (licence or "").strip()
+    if not text:
         return None
-    folded = license_display.upper().replace(" ", "")
-    if folded == "CCBY-SA4.0" or license_display == "CC BY-SA 4.0":
-        return "https://creativecommons.org/licenses/by-sa/4.0/"
-    if folded == "CCBY4.0" or license_display == "CC BY 4.0":
-        return "https://creativecommons.org/licenses/by/4.0/"
-    if folded == "CCBY-SA3.0" or license_display == "CC BY-SA 3.0":
-        return "https://creativecommons.org/licenses/by-sa/3.0/"
-    if folded == "CCBY3.0" or license_display == "CC BY 3.0":
-        return "https://creativecommons.org/licenses/by/3.0/"
-    if license_display.startswith("CC0"):
+    folded = text.casefold()
+    if folded.startswith("cc0"):
         return "https://creativecommons.org/publicdomain/zero/1.0/"
-    return None
-
-
-def _license_from_extra(extra: Mapping[str, Any] | None) -> str | None:
-    """Read licence text from document ``extra`` provenance keys."""
-    if not isinstance(extra, Mapping):
+    if folded in {"pd", "public domain", "volné dílo"} or folded.startswith("pd-"):
+        return "https://creativecommons.org/publicdomain/mark/1.0/"
+    match = _CC_LICENCE_RE.match(text)
+    if match is None:
         return None
-    license_id = str(extra.get("license_id") or "").strip()
-    if license_id in _LICENSE_ID_TO_DISPLAY:
-        return _LICENSE_ID_TO_DISPLAY[license_id]
-    for key in ("license", "licence"):
-        value = extra.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
+    modifiers = re.findall(r"SA|NC|ND", match.group(1).upper())
+    version = match.group(2)
+    if "." not in version:
+        version = f"{version}.0"
+    slug = "-".join(["by", *(part.lower() for part in modifiers)])
+    return f"https://creativecommons.org/licenses/{slug}/{version}/"
 
 
-def _license_from_text(text: str) -> str | None:
-    """Find the first CC-style licence mention in ``text``."""
-    if not text:
+def parse_commons_from_markdown(
+    text: str | None,
+    *,
+    filename: str | None = None,
+) -> CommonsRef | None:
+    """Extract the first Commons file + attribution from RAG building markdown."""
+    del filename  # reserved for wikidata id parity; not used in RAG forward path
+    body = text or ""
+    filename_norm = None
+    line_match = _COMMONS_LINE_RE.search(body)
+    if line_match:
+        filename_norm = normalize_commons_filename(line_match.group(1))
+    if filename_norm is None:
+        url_match = _FILE_URL_RE.search(body)
+        if url_match:
+            filename_norm = normalize_commons_filename(url_match.group(1))
+    if filename_norm is None:
+        wiki_match = _FILE_WIKI_RE.search(body)
+        if wiki_match:
+            filename_norm = normalize_commons_filename(wiki_match.group(1))
+    if filename_norm is None:
         return None
-    match = _LICENSE_LINE_RE.search(text)
-    if not match:
-        return None
-    raw = match.group(0)
-    collapsed = re.sub(r"\s+", " ", raw.strip())
-    collapsed = re.sub(r"(?i)CC\s+BY\s+SA", "CC BY-SA", collapsed)
-    collapsed = re.sub(r"(?i)CC\s+BY\s+NC", "CC BY-NC", collapsed)
-    collapsed = re.sub(r"(?i)CC\s+BY\s+ND", "CC BY-ND", collapsed)
-    return collapsed
+    author = None
+    licence = None
+    author_match = _AUTHOR_LICENCE_RE.search(body)
+    if author_match:
+        author, licence = split_author_licence(author_match.group(1))
+    if licence is None:
+        licence_match = _LICENCE_ONLY_RE.search(body)
+        if licence_match:
+            licence = licence_match.group(1).strip() or None
+    if author is None:
+        only_author = _AUTHOR_ONLY_RE.search(body)
+        if only_author:
+            author = only_author.group(1).strip() or None
+    return CommonsRef(
+        filename=filename_norm,
+        page_url=commons_file_page_url(filename_norm),
+        license=licence,
+        attribution=author,
+    )
 
 
-def _author_from_extra(extra: Mapping[str, Any] | None) -> str | None:
-    """Return author from provenance metadata when present."""
-    if not isinstance(extra, Mapping):
-        return None
-    for key in ("author", "creator", "photographer"):
-        value = extra.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    attribution = str(extra.get("attribution_text") or "").strip()
-    if attribution and "," in attribution:
-        head = attribution.split(",", 1)[0].strip()
-        if head and not head.upper().startswith("CC"):
-            return head
-    return None
-
-
-def _author_from_text(text: str) -> str | None:
-    """Parse ``Author:`` / ``Autor:`` lines from markdown."""
-    if not text:
-        return None
-    match = _AUTHOR_LABEL_RE.search(text)
-    if match:
-        return match.group(1).strip()
-    return None
-
-
-def _upload_path_to_filename(url: str) -> str | None:
-    """Derive a Commons filename from an ``upload.wikimedia.org`` URL."""
-    path = urlparse(url).path
-    if not path:
-        return None
-    name = Path(path).name
-    if not name or "." not in name:
-        return None
-    return _normalize_commons_filename(name)
-
-
-def _discover_filenames(*text_blobs: str | None) -> list[str]:
-    """Collect unique Commons file names from markdown / metadata strings."""
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for blob in text_blobs:
-        if not blob:
-            continue
-        for match in _COMMONS_FILE_PAGE_RE.finditer(blob):
-            filename = _normalize_commons_filename(match.group(1))
-            key = filename.casefold()
-            if filename and key not in seen:
-                seen.add(key)
-                ordered.append(filename)
-        for match in _COMMONS_FILE_MARKDOWN_RE.finditer(blob):
-            filename = _normalize_commons_filename(match.group(1))
-            key = filename.casefold()
-            if filename and key not in seen:
-                seen.add(key)
-                ordered.append(filename)
-        for match in _UPLOAD_WIKIMEDIA_RE.finditer(blob):
-            upload_name = _upload_path_to_filename(match.group(0))
-            if not upload_name:
-                continue
-            key = upload_name.casefold()
-            if key not in seen:
-                seen.add(key)
-                ordered.append(upload_name)
-    return ordered
-
-
-def _meta_blob(meta: DocumentMeta) -> str:
-    """Serialize selected metadata fields for link discovery."""
-    extra = meta.extra if isinstance(meta.extra, dict) else {}
-    parts: list[str] = []
-    for key in (
-        "source_url",
-        "attribution_text",
-        "title",
-        "caption",
-        "description",
-    ):
-        value = extra.get(key)
-        if isinstance(value, str) and value.strip():
-            parts.append(value.strip())
-    root = meta.to_dict()
-    for key in ("source_url", "attribution_text", "title"):
-        value = root.get(key)
-        if isinstance(value, str) and value.strip():
-            parts.append(value.strip())
-    return "\n".join(parts)
+def _forward_image_row(ref: CommonsRef) -> dict[str, Any]:
+    """Map ``CommonsRef`` to the Trails ``POST /catalog/objects`` ``images[]`` shape."""
+    return {
+        "commons_file": ref.filename,
+        "source_url": ref.page_url,
+        "license": ref.license,
+        "author": ref.attribution,
+        "license_url": licence_url(ref.license),
+    }
 
 
 def extract_commons_images(
@@ -197,36 +191,16 @@ def extract_commons_images(
     *,
     markdown: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Return forwardable Commons images (licensed entries only).
+    """Return forwardable Commons images (licensed primary only, Trails parity).
 
-    Each item matches the Trails ``images[]`` contract:
-    ``commons_file``, ``source_url``, ``license``, ``author``, ``license_url``.
-    Images without a licence are omitted (Trails would not display them).
+    Uses the same primary-image rules as ``parse_commons_from_markdown``.
+    Images without a licence on the ``Autor / licence:`` (or fallback) line are
+    omitted (Trails would not show them).
     """
-    extra = meta.extra if isinstance(meta.extra, dict) else {}
-    meta_text = _meta_blob(meta)
-    combined = "\n".join(part for part in (markdown, meta_text) if part)
-    filenames = _discover_filenames(markdown, meta_text)
-    if not filenames:
+    ref = parse_commons_from_markdown(markdown, filename=meta.filename)
+    if ref is None or not ref.license:
         return []
-
-    license_val = _license_from_extra(extra) or _license_from_text(combined)
-    author_val = _author_from_extra(extra) or _author_from_text(combined)
-    license_url = _license_url(license_val)
-
-    out: list[dict[str, Any]] = []
-    for filename in filenames:
-        entry: dict[str, Any] = {
-            "commons_file": filename,
-            "source_url": _commons_wiki_url(filename),
-            "license": license_val,
-            "author": author_val,
-            "license_url": license_url,
-        }
-        if not license_val:
-            continue
-        out.append(entry)
-    return out
+    return [_forward_image_row(ref)]
 
 
 def is_brno_layer_object_candidate(meta: DocumentMeta) -> bool:
@@ -248,3 +222,18 @@ def has_licensed_commons_image(
 ) -> bool:
     """Return True when at least one licensable Commons image was extracted."""
     return bool(extract_commons_images(meta, markdown=markdown))
+
+
+def commons_ref_from_upload_url(url: str) -> CommonsRef | None:
+    """Build a partial ref from ``upload.wikimedia.org`` (filename only; no licence)."""
+    path = urlparse(url).path
+    if not path:
+        return None
+    name = path.rsplit("/", 1)[-1]
+    filename_norm = normalize_commons_filename(name)
+    if filename_norm is None:
+        return None
+    return CommonsRef(
+        filename=filename_norm,
+        page_url=commons_file_page_url(filename_norm),
+    )
