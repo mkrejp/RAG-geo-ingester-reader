@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -19,9 +20,14 @@ _FIXTURE_PATH = (
 )
 
 
-def _load_cases() -> dict[str, object]:
+def _load_cases() -> dict[str, Any]:
     """Load shared JSON cases."""
-    return json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
+    return cast(dict[str, Any], json.loads(_FIXTURE_PATH.read_text(encoding="utf-8")))
+
+
+_CASES = _load_cases()
+_MARKDOWN_CASES: list[dict[str, Any]] = _CASES["markdown"]
+_AUTHOR_CASES: list[dict[str, Any]] = _CASES["author"]
 
 
 def _meta() -> DocumentMeta:
@@ -42,10 +48,10 @@ def _meta() -> DocumentMeta:
 
 @pytest.mark.parametrize(
     "case",
-    _load_cases()["markdown"],
-    ids=[str(c["id"]) for c in _load_cases()["markdown"]],
+    _MARKDOWN_CASES,
+    ids=[str(c["id"]) for c in _MARKDOWN_CASES],
 )
-def test_fixture_markdown_parses_like_trails(case: dict[str, object]) -> None:
+def test_fixture_markdown_parses_like_trails(case: dict[str, Any]) -> None:
     """All 20 markdown cases match Trails #74 licence/author/public semantics."""
     markdown = str(case["markdown"])
     ref = parse_commons_from_markdown(markdown)
@@ -65,9 +71,9 @@ def test_fixture_markdown_parses_like_trails(case: dict[str, object]) -> None:
 
 @pytest.mark.parametrize(
     "case",
-    _load_cases()["author"],
-    ids=[str(i) for i in range(len(_load_cases()["author"]))],
+    _AUTHOR_CASES,
+    ids=[str(i) for i in range(len(_AUTHOR_CASES))],
 )
-def test_fixture_author_normalization(case: dict[str, object]) -> None:
+def test_fixture_author_normalization(case: dict[str, Any]) -> None:
     """All 19 author normalization cases match Trails #74."""
     assert normalize_author(str(case.get("input") or "")) == case["author"]
