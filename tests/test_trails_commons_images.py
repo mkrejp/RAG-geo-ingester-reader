@@ -115,7 +115,11 @@ def test_build_ops_includes_images_and_fingerprint(tmp_path: Path) -> None:
         extra={"tags": ["secese"], "doc_status": "active"},
     )
     ops = build_layer_object_ops(meta, previously_acked={}, markdown=markdown)
-    upserts = [op for op in ops if op["op"] == "upsert" and op["pr_stav_nazev"] == PR_STAV_BUDOVA]
+    upserts = [
+        op
+        for op in ops
+        if op["op"] == "upsert" and op["pr_stav_nazev"] == PR_STAV_BUDOVA
+    ]
     assert len(upserts) == 1
     assert "images" in upserts[0]
     assert upserts[0]["images"][0]["commons_file"] == "Facade.jpg"
@@ -158,7 +162,9 @@ def test_fingerprint_changes_when_images_added(tmp_path: Path) -> None:
 def test_brno_gate_off_without_secese(tmp_path: Path) -> None:
     """Default: Brno + Commons without secese tag does not upsert."""
     markdown = "File:Semilasso.jpg\nCC BY-SA 4.0\n"
-    meta = _doc_meta(tmp_path, extra={"tags": ["funkcionalismus"], "doc_status": "active"})
+    meta = _doc_meta(
+        tmp_path, extra={"tags": ["funkcionalismus"], "doc_status": "active"}
+    )
     ops = build_layer_object_ops(meta, previously_acked={}, markdown=markdown)
     assert not any(op["op"] == "upsert" for op in ops)
 
@@ -178,7 +184,9 @@ def test_brno_gate_on_forwards_commons_building(
     assert upserts[0]["images"][0]["commons_file"] == "Semilasso.jpg"
 
 
-def test_brno_gate_on_still_requires_geo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_brno_gate_on_still_requires_geo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Brno gate does not bypass geo qualification."""
     monkeypatch.setenv("TRAILS_LAYER_OBJECTS_BRNO_COMMONS_GATE", "1")
     markdown = "File:Semilasso.jpg\nCC BY-SA 4.0\n"

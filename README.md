@@ -509,7 +509,8 @@ When `TRAILS_API_URL`, `TRAILS_API_TOKEN`, and **`TRAILS_LAYER_OBJECTS_FORWARD=1
 
 - Qualify: `geo_refined.status ∈ {overeno, zpresneno}`, `confidence >= 0.8`, `precision ∈ {building, street}`, v1 content = secese buildings + facades
 - Buildings → `pr_stav_nazev=budova` (doc-level); facades → one object per image (`rag_doc_id` + `rag_image_id`, `fasáda`)
-- `POST /catalog/objects` body `{items:[{op, rag_doc_id, rag_image_id?, lon, lat, hlavni_prvek, pr_stav_nazev, geo_*, fingerprint, images?}]}` (Trails #44). Optional `images` entries are parsed from document markdown/metadata (`commons_file`, `source_url`, `license`, `author`, `license_url`); only licensed Commons files are included. `fingerprint` hashes `images` so backfill refreshes already-acked rows. Ack per `items[].status`; failures → `{RAG_DATA_ROOT}/trails_objects_outbox.json` (separate lock)
+- `POST /catalog/objects` body `{items:[{op, rag_doc_id, rag_image_id?, lon, lat, hlavni_prvek, pr_stav_nazev, geo_*, fingerprint, images?}]}` (Trails #44). Ack per `items[].status`; failures → `{RAG_DATA_ROOT}/trails_objects_outbox.json` (separate lock)
+- Optional `images[]` on building upserts: licensed Commons files parsed from markdown/metadata (`commons_file`, `source_url`, `license`, `author`, `license_url`). `fingerprint` includes `images` so backfill refreshes already-acked rows
 - Optional `TRAILS_LAYER_OBJECTS_BRNO_COMMONS_GATE=1` (default off): also forward **`BRNO-…`** building docs with qualifying `geo_refined` and a licensed Commons photo when they fail the secese tag gate (operator choice whether to enable)
 - Soft-absent (`op=absent`) when deleted/retracted/superseded/falls below gate; Trails home map must hide soft-removed rows
 - Backfill: MCP `sync_layer_objects_to_trails(dry_run=true|false)` or `python scripts/rag-sync-layer-objects.py --dry-run`
