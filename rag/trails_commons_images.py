@@ -160,13 +160,13 @@ def _discover_filenames(*text_blobs: str | None) -> list[str]:
                 seen.add(key)
                 ordered.append(filename)
         for match in _UPLOAD_WIKIMEDIA_RE.finditer(blob):
-            filename = _upload_path_to_filename(match.group(0))
-            if not filename:
+            upload_name = _upload_path_to_filename(match.group(0))
+            if not upload_name:
                 continue
-            key = filename.casefold()
+            key = upload_name.casefold()
             if key not in seen:
                 seen.add(key)
-                ordered.append(filename)
+                ordered.append(upload_name)
     return ordered
 
 
