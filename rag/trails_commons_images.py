@@ -26,10 +26,11 @@ _FILE_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _FILE_WIKI_RE = re.compile(r"\[\[(?:File|Soubor):([^\]|]+)", re.IGNORECASE)
-_AUTHOR_LICENCE_RE = re.compile(
-    r"^\s*[-*]\s*Autor\s*/\s*licen[cs]e:\s*(.+?)\s*$",
-    re.IGNORECASE | re.MULTILINE,
+_AUTHOR_LICENCE_LINE_RE = re.compile(
+    r"^\s*[-*]\s*Autor\s*/\s*licen[cs]e:\s*(.*)\s*$",
+    re.IGNORECASE,
 )
+_BULLET_LINE_RE = re.compile(r"^\s*[-*]\s+")
 _LICENCE_ONLY_RE = re.compile(
     r"^\s*[-*]\s*Licen[cs]e:\s*(.+?)\s*$",
     re.IGNORECASE | re.MULTILINE,
@@ -50,6 +51,16 @@ _IMAGE_EXT_RE = re.compile(
     r"\.(?:jpe?g|png|webp|gif|tif{1,2}|svg)$",
     re.IGNORECASE,
 )
+_USER_PREFIX_RE = re.compile(r"^(?:[a-z]{2,3}:)?User:", re.IGNORECASE)
+_WIKI_LINK_RE = re.compile(r"\[\[(?:[^|\]]+\|)?([^\]]+)\]\]")
+_WIKI_EMPH_RE = re.compile(r"''+|''")
+_LICENCE_TAIL_RE = re.compile(
+    r"\s+(CC0(?:\s+1\.0)?|"
+    r"CC[\s-]*BY(?:[\s-]*(?:SA|NC|ND))*(?:[\s-]*\d(?:\.\d)?)?|"
+    r"Public\s+domain|PD(?:-\S+)?|volné\s+dílo)\s*$",
+    re.IGNORECASE,
+)
+AUTHOR_ATTRIBUTION_MAX_LEN = 80
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,9 +99,64 @@ def commons_file_page_url(filename: str) -> str:
     return COMMONS_FILE_PAGE_PREFIX + quote(filename, safe=":(),'-")
 
 
+def _collapse_ws(text: str) -> str:
+    """Collapse internal whitespace to single spaces."""
+    return " ".join(text.split())
+
+
+def strip_wiki_markup(text: str) -> str:
+    """Remove common wiki link/emphasis markup from attribution text."""
+    out = _WIKI_LINK_RE.sub(r"\1", text)
+    out = _WIKI_EMPH_RE.sub("", out)
+    return out.strip()
+
+
+def normalize_attribution(raw: str | None) -> str | None:
+    """Normalise author for Trails forward (shared rules with ``commons_ref``).
+
+    Strip ``User:`` / ``cs:User:`` / ``<lang>:User:`` prefixes, wiki markup,
+    trim, and cap at :data:`AUTHOR_ATTRIBUTION_MAX_LEN` on a word boundary with ``…``.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    text = strip_wiki_markup(text)
+    text = _USER_PREFIX_RE.sub("", text).strip()
+    if not text:
+        return None
+    if len(text) <= AUTHOR_ATTRIBUTION_MAX_LEN:
+        return text
+    cut = text[:AUTHOR_ATTRIBUTION_MAX_LEN]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    trimmed = cut.rstrip()
+    return f"{trimmed}…" if trimmed else text[:AUTHOR_ATTRIBUTION_MAX_LEN] + "…"
+
+
+def _extract_autor_licence_block(body: str) -> str | None:
+    """Read ``- Autor / licence:`` plus wrapped continuation lines."""
+    lines = body.splitlines()
+    for index, line in enumerate(lines):
+        match = _AUTHOR_LICENCE_LINE_RE.match(line)
+        if not match:
+            continue
+        parts = [match.group(1).rstrip()]
+        cursor = index + 1
+        while cursor < len(lines):
+            next_line = lines[cursor]
+            if not next_line.strip():
+                break
+            if _BULLET_LINE_RE.match(next_line):
+                break
+            parts.append(next_line.strip())
+            cursor += 1
+        return " ".join(part for part in parts if part)
+    return None
+
+
 def split_author_licence(raw: str | None) -> tuple[str | None, str | None]:
     """Split ``Author / CC BY-SA 4.0`` into attribution and licence."""
-    text = (raw or "").strip()
+    text = _collapse_ws((raw or "").strip())
     if not text:
         return None, None
     if " / " in text:
@@ -101,6 +167,11 @@ def split_author_licence(raw: str | None) -> tuple[str | None, str | None]:
     if "/" in text:
         author, licence = text.rsplit("/", 1)
         return (author.strip() or None, licence.strip() or None)
+    tail = _LICENCE_TAIL_RE.search(text)
+    if tail:
+        licence_part = tail.group(1).strip()
+        author_part = text[: tail.start()].strip() or None
+        return author_part, licence_part
     if looks_like_licence(text):
         return None, text
     return text, None
@@ -156,9 +227,9 @@ def parse_commons_from_markdown(
         return None
     author = None
     licence = None
-    author_match = _AUTHOR_LICENCE_RE.search(body)
-    if author_match:
-        author, licence = split_author_licence(author_match.group(1))
+    block = _extract_autor_licence_block(body)
+    if block:
+        author, licence = split_author_licence(block)
     if licence is None:
         licence_match = _LICENCE_ONLY_RE.search(body)
         if licence_match:
@@ -167,11 +238,12 @@ def parse_commons_from_markdown(
         only_author = _AUTHOR_ONLY_RE.search(body)
         if only_author:
             author = only_author.group(1).strip() or None
+    author_norm = normalize_attribution(author)
     return CommonsRef(
         filename=filename_norm,
         page_url=commons_file_page_url(filename_norm),
         license=licence,
-        attribution=author,
+        attribution=author_norm,
     )
 
 

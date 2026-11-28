@@ -8,10 +8,12 @@ import pytest
 
 from rag.storage import DocumentMeta
 from rag.trails_commons_images import (
+    AUTHOR_ATTRIBUTION_MAX_LEN,
     commons_file_page_url,
     extract_commons_images,
     has_licensed_commons_image,
     is_brno_layer_object_candidate,
+    normalize_attribution,
     normalize_commons_filename,
     parse_commons_from_markdown,
 )
@@ -195,3 +197,99 @@ def test_separate_author_and_licence_lines() -> None:
     assert ref.attribution == "Eva Nová"
     assert ref.license == "CC0 1.0"
     assert commons_file_page_url(ref.filename) == ref.page_url
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_author"),
+    [
+        ("User:ŠJů", "ŠJů"),
+        ("cs:User:Pernak", "Pernak"),
+        ("en:User:Example", "Example"),
+        ("[[cs:User:Foo|Bar Baz]]", "Bar Baz"),
+        ("''Miloslav Rejha''", "Miloslav Rejha"),
+    ],
+)
+def test_normalize_attribution_prefixes(raw: str, expected_author: str) -> None:
+    """Shared attribution rules (Trails ``commons_ref`` parity)."""
+    assert normalize_attribution(raw) == expected_author
+
+
+def test_normalize_attribution_truncates_long_credit() -> None:
+    """Long NGO / boilerplate credits cap at 80 chars with ellipsis."""
+    long_ngo = (
+        "Společnost pro ochranu historické architektury v České republice "
+        "a zahraničí zapsaná u městského soudu v Praze pod spisovou značkou "
+        "12345 delší než osmdesát znaků"
+    )
+    out = normalize_attribution(f"User:{long_ngo}")
+    assert out is not None
+    assert len(out) <= AUTHOR_ATTRIBUTION_MAX_LEN + 1
+    assert out.endswith("…")
+    rejha = (
+        "Miloslav Rejha, fotoarchiv Národního památkového ústavu, "
+        "půjčeno pro výzkumné a vzdělávací účely bez komerčního využití "
+        "podle smlouvy uzavřené v roce 1998 a doplněné v roce 2005"
+    )
+    short = normalize_attribution(rejha)
+    assert short is not None
+    assert short.endswith("…")
+    assert "Miloslav Rejha" in short
+
+
+def test_wrapped_licence_continuation_line() -> None:
+    """CC BY-SA on the next line under ``Autor / licence:`` is included."""
+    markdown = (
+        "- Commons: Example.jpg\n"
+        "- Autor / licence: cs:User:Pernak\n"
+        "  CC BY-SA 4.0\n"
+        "- GPS: 50.0, 14.0\n"
+    )
+    ref = parse_commons_from_markdown(markdown)
+    assert ref is not None
+    assert ref.license == "CC BY-SA 4.0"
+    assert ref.attribution == "Pernak"
+
+
+def test_wrapped_licence_slash_then_continuation() -> None:
+    """Licence continuation after an author slash fragment."""
+    markdown = (
+        "- Commons: Example.jpg\n" "- Autor / licence: VitVit /\n" "  CC BY-SA 4.0\n"
+    )
+    ref = parse_commons_from_markdown(markdown)
+    assert ref is not None
+    assert ref.license == "CC BY-SA 4.0"
+    assert ref.attribution == "VitVit"
+
+
+def test_continuation_does_not_absorb_next_bullet(tmp_path: Path) -> None:
+    """Next ``-`` bullet ends the wrap; licence may still come from ``- Licence:``."""
+    markdown = (
+        "- Commons: Example.jpg\n"
+        "- Autor / licence: Someone\n"
+        "- Licence: CC BY-SA 4.0\n"
+    )
+    meta = _doc_meta(tmp_path, doc_id="doc-x", filename="x.md")
+    images = extract_commons_images(meta, markdown=markdown)
+    assert images[0]["license"] == "CC BY-SA 4.0"
+    assert images[0]["author"] == "Someone"
+
+
+def test_fingerprint_changes_when_author_normalized(tmp_path: Path) -> None:
+    """Normalised author/licence in ``images[]`` refreshes forward fingerprint."""
+    wrapped = (
+        "- Commons: Example.jpg\n" "- Autor / licence: User:ŠJů\n" "  Public domain\n"
+    )
+    meta = _doc_meta(
+        tmp_path,
+        doc_id="doc-secese",
+        filename="secese.md",
+        extra={"tags": ["secese"], "doc_status": "active"},
+    )
+    ops = build_layer_object_ops(meta, previously_acked={}, markdown=wrapped)
+    upsert = next(op for op in ops if op["op"] == "upsert")
+    assert upsert["images"][0]["author"] == "ŠJů"
+    body = dict(upsert)
+    body["images"] = [
+        {**body["images"][0], "author": "User:ŠJů", "license": None},
+    ]
+    assert object_fingerprint(upsert) != object_fingerprint(body)
