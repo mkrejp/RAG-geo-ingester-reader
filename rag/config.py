@@ -263,6 +263,17 @@ def trails_layer_objects_forwarding_enabled() -> bool:
     return trails_forwarding_enabled() and trails_layer_objects_flag_enabled()
 
 
+def trails_layer_objects_brno_commons_gate_enabled() -> bool:
+    """Opt-in: forward Brno docs with geo + licensed Commons image (no secese tag).
+
+    ``TRAILS_LAYER_OBJECTS_BRNO_COMMONS_GATE`` defaults off; when on, building-level
+    upserts also qualify for ``BRNO-…`` ids that have ``geo_refined`` and a Commons
+    photo in markdown/metadata but fail the secese content gate.
+    """
+    raw = (os.getenv("TRAILS_LAYER_OBJECTS_BRNO_COMMONS_GATE") or "").strip().lower()
+    return raw in _TRUTHY
+
+
 def resolve_mcp_token() -> str | None:
     """Bearer token for ``/mcp`` writes and embedding REST routes.
 
