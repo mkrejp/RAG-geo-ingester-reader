@@ -28,10 +28,16 @@ from rag.config import (
     TRAILS_OBJECTS_BATCH_MAX,
     resolve_trails_api_token,
     resolve_trails_api_url,
+    trails_layer_objects_brno_commons_gate_enabled,
     trails_layer_objects_forwarding_enabled,
 )
 from rag.logging_setup import get_logger
 from rag.storage import DocumentMeta, ImageMeta, RagStorage
+from rag.trails_commons_images import (
+    extract_commons_images,
+    has_licensed_commons_image,
+    is_brno_layer_object_candidate,
+)
 from rag.verification_meta import HIDDEN_DOC_STATUSES
 
 logger = get_logger("rag.trails_layer_objects")
@@ -360,6 +366,7 @@ def object_fingerprint(body: Mapping[str, Any]) -> str:
         "geo_status": body.get("geo_status"),
         "geo_confidence": body.get("geo_confidence"),
         "geo_precision": body.get("geo_precision"),
+        "images": body.get("images"),
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
@@ -371,9 +378,10 @@ def _upsert_body(
     geo: Mapping[str, Any],
     pr_stav_nazev: str,
     rag_image_id: str | None,
+    images: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build one Trails upsert object (fingerprint filled by caller)."""
-    return {
+    body: dict[str, Any] = {
         "op": "upsert",
         "rag_doc_id": str(meta.doc_id),
         "rag_image_id": rag_image_id,
@@ -392,6 +400,36 @@ def _upsert_body(
         "geo_confidence": float(geo["confidence"]),
         "geo_precision": str(geo.get("precision") or ""),
     }
+    if images:
+        body["images"] = [dict(item) for item in images]
+    return body
+
+
+def _brno_commons_building_qualifies(
+    meta: DocumentMeta,
+    *,
+    markdown: str | None,
+    secese_doc: bool,
+) -> bool:
+    """Return True when the opt-in Brno+Commons gate allows a building upsert."""
+    if secese_doc:
+        return False
+    if not trails_layer_objects_brno_commons_gate_enabled():
+        return False
+    if not is_brno_layer_object_candidate(meta):
+        return False
+    if not geo_qualifies(meta.geo_refined):
+        return False
+    return has_licensed_commons_image(meta, markdown=markdown)
+
+
+def _doc_level_images(
+    meta: DocumentMeta,
+    *,
+    markdown: str | None,
+) -> list[dict[str, Any]]:
+    """Commons images for document-level (building) objects."""
+    return extract_commons_images(meta, markdown=markdown)
 
 
 def _absent_body(rag_doc_id: str, rag_image_id: str | None) -> dict[str, Any]:
@@ -414,6 +452,7 @@ def build_layer_object_ops(
     meta: DocumentMeta | None,
     *,
     previously_acked: Mapping[str, str] | None = None,
+    markdown: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return upsert/absent bodies for one document (metadata only).
 
@@ -431,12 +470,19 @@ def build_layer_object_ops(
             title=_extra_title(doc_extra),
             filename=meta.filename,
         )
-        if geo_qualifies(meta.geo_refined) and secese_doc:
+        building_ok = secese_doc or _brno_commons_building_qualifies(
+            meta,
+            markdown=markdown,
+            secese_doc=secese_doc,
+        )
+        if geo_qualifies(meta.geo_refined) and building_ok:
+            doc_images = _doc_level_images(meta, markdown=markdown)
             body = _upsert_body(
                 meta=meta,
                 geo=meta.geo_refined or {},
                 pr_stav_nazev=PR_STAV_BUDOVA,
                 rag_image_id=None,
+                images=doc_images or None,
             )
             body["fingerprint"] = object_fingerprint(body)
             wanted[ack_key(meta.doc_id)] = body
@@ -949,7 +995,14 @@ def _collect_ops_for_docs(
                 body["fingerprint"] = object_fingerprint(body)
                 ops.append(body)
             continue
-        ops.extend(build_layer_object_ops(meta, previously_acked=doc_acks))
+        markdown = storage.read_fulltext(trimmed)
+        ops.extend(
+            build_layer_object_ops(
+                meta,
+                previously_acked=doc_acks,
+                markdown=markdown,
+            )
+        )
     return _filter_unchanged(ops, acks)
 
 
@@ -1078,7 +1131,14 @@ def sync_layer_objects_to_trails(
             }
             if meta is None:
                 continue
-            would.extend(build_layer_object_ops(meta, previously_acked=doc_acks))
+            markdown = storage.read_fulltext(doc_id)
+            would.extend(
+                build_layer_object_ops(
+                    meta,
+                    previously_acked=doc_acks,
+                    markdown=markdown,
+                )
+            )
         would = _filter_unchanged(would, acks)
         return {
             "dry_run": True,
