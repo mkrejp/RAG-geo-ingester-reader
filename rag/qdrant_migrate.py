@@ -1,7 +1,12 @@
-"""Copy embedded Qdrant (or points.jsonl) onto a Qdrant server without re-embedding."""
+"""Copy embedded Qdrant (or points.jsonl) onto a Qdrant server without re-embedding.
+
+Embedded sources are streamed from local-mode SQLite (``points`` table). This
+module never constructs ``QdrantClient(path=...)``.
+"""
 
 from __future__ import annotations
 
+import heapq
 import math
 import random
 import time
@@ -15,16 +20,16 @@ from qdrant_client.models import PointStruct, SearchParams
 
 from rag.config import COLLECTION_NAME, LOCALITY_LINKS_COLLECTION
 from rag.logging_setup import get_logger
-from rag.publish.qdrant_sync import (
-    DEFAULT_SYNC_COLLECTIONS,
-    iter_points_jsonl,
-    serialize_point_record,
-)
+from rag.publish.qdrant_sync import DEFAULT_SYNC_COLLECTIONS, iter_points_jsonl
 from rag.qdrant_backend import (
     knowledge_collection_kwargs,
     locality_links_collection_kwargs,
     make_qdrant_server_client,
     normalize_named_vectors,
+)
+from rag.qdrant_local_store import (
+    count_embedded_collection_points,
+    iter_embedded_collection_records,
 )
 from rag.vectorstore import (
     IMAGE_VECTOR_NAME,
@@ -65,13 +70,6 @@ def is_jsonl_source(path: Path) -> bool:
     return path.is_file() and path.suffix.lower() in {".jsonl", ".json"}
 
 
-def open_embedded_source(path: Path) -> QdrantClient:
-    """Open a local embedded Qdrant directory (never a server URL)."""
-    if not path.exists():
-        raise FileNotFoundError(f"embedded Qdrant source missing: {path}")
-    return QdrantClient(path=str(path))
-
-
 def _as_vector_list(raw: Any) -> list[float] | None:
     """Coerce a Qdrant vector value to a float list."""
     if raw is None:
@@ -83,38 +81,49 @@ def _as_vector_list(raw: Any) -> list[float] | None:
     return None
 
 
+def _record_named_vectors(record: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return the named-vector map from a serialized point record."""
+    raw = record.get("vector")
+    return raw if isinstance(raw, Mapping) else {}
+
+
+def _reservoir_keep(
+    bucket: list[Any],
+    item: Any,
+    *,
+    seen: int,
+    limit: int,
+    rng: random.Random,
+) -> None:
+    """Keep ``item`` in a reservoir of size ``limit`` (mutates ``bucket``)."""
+    if limit <= 0:
+        return
+    if len(bucket) < limit:
+        bucket.append(item)
+        return
+    swap = rng.randrange(seen)
+    if swap < limit:
+        bucket[swap] = item
+
+
 def iter_source_records(
     source: Path,
     *,
     collections: Sequence[str] = DEFAULT_SYNC_COLLECTIONS,
+    batch_size: int = DEFAULT_BATCH_SIZE,
 ) -> Iterator[dict[str, Any]]:
-    """Yield serialized point records from JSONL or an embedded directory."""
+    """Yield serialized points from JSONL or local-mode SQLite (no ``path=``)."""
     if is_jsonl_source(source):
         yield from iter_points_jsonl(source)
         return
-    client = open_embedded_source(source)
-    try:
-        for collection_name in collections:
-            if not client.collection_exists(collection_name):
-                continue
-            offset: Any = None
-            with_vectors = collection_name != LOCALITY_LINKS_COLLECTION
-            while True:
-                batch, offset = client.scroll(
-                    collection_name=collection_name,
-                    limit=DEFAULT_BATCH_SIZE,
-                    offset=offset,
-                    with_payload=True,
-                    with_vectors=with_vectors,
-                )
-                if not batch:
-                    break
-                for point in batch:
-                    yield serialize_point_record(collection_name, point)
-                if offset is None:
-                    break
-    finally:
-        client.close()
+    if not source.exists():
+        raise FileNotFoundError(f"embedded Qdrant source missing: {source}")
+    for collection_name in collections:
+        yield from iter_embedded_collection_records(
+            source,
+            collection_name,
+            batch_size=batch_size,
+        )
 
 
 def count_source_points(
@@ -122,24 +131,18 @@ def count_source_points(
     *,
     collections: Sequence[str] = DEFAULT_SYNC_COLLECTIONS,
 ) -> dict[str, int]:
-    """Return per-collection point counts from JSONL or embedded storage."""
-    counts: Counter[str] = Counter()
+    """Return per-collection counts; SQLite uses ``COUNT(*)`` (no BLOB load)."""
     if is_jsonl_source(source):
+        counts: Counter[str] = Counter()
         for record in iter_points_jsonl(source):
             counts[str(record.get("collection") or COLLECTION_NAME)] += 1
         return dict(counts)
-    client = open_embedded_source(source)
-    try:
-        for collection_name in collections:
-            if not client.collection_exists(collection_name):
-                counts[collection_name] = 0
-                continue
-            counts[collection_name] = int(
-                client.count(collection_name=collection_name, exact=True).count
-            )
-        return dict(counts)
-    finally:
-        client.close()
+    if not source.exists():
+        raise FileNotFoundError(f"embedded Qdrant source missing: {source}")
+    return {
+        collection_name: count_embedded_collection_points(source, collection_name)
+        for collection_name in collections
+    }
 
 
 def _point_from_record(
@@ -246,7 +249,7 @@ def migrate(
         if apply:
             written = upsert_records(
                 client,
-                iter_source_records(source),
+                iter_source_records(source, batch_size=batch_size),
                 batch_size=batch_size,
             )
         return {
@@ -346,12 +349,13 @@ def verify_migration(
                 )
             else:
                 target_counts[name] = 0
-        doc_source = _source_doc_histogram(source)
+        doc_source, source_images, sample_rows = _scan_source_knowledge(
+            source,
+            sample_ids=sample_ids,
+            rng=rng or random.Random(0),
+        )
         doc_target = _count_by_doc_id(client, COLLECTION_NAME)
         image_count = _count_real_image_vectors(client)
-        sample_report = _sample_id_report(
-            source, client, sample_ids=sample_ids, rng=rng or random.Random(0)
-        )
         return {
             "source_counts": source_counts,
             "target_counts": target_counts,
@@ -363,29 +367,48 @@ def verify_migration(
             "doc_ids_target": len(doc_target),
             "doc_id_counts_match": doc_source == doc_target,
             "image_vector_points": image_count,
+            "source_image_vector_points": source_images,
             "payload_indexes": {
                 COLLECTION_NAME: _payload_index_names(client, COLLECTION_NAME),
                 LOCALITY_LINKS_COLLECTION: _payload_index_names(
                     client, LOCALITY_LINKS_COLLECTION
                 ),
             },
-            "sample": sample_report,
+            "sample": _sample_id_report(sample_rows, client),
         }
     finally:
         client.close()
 
 
-def _source_doc_histogram(source: Path) -> Counter[str]:
-    """Count ``doc_id`` values on the knowledge collection in ``source``."""
+def _scan_source_knowledge(
+    source: Path,
+    *,
+    sample_ids: int,
+    rng: random.Random,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+) -> tuple[Counter[str], int, list[dict[str, Any]]]:
+    """Histogram ``doc_id``, count real image vectors, reservoir-sample ids."""
     counts: Counter[str] = Counter()
-    for record in iter_source_records(source, collections=(COLLECTION_NAME,)):
+    images = 0
+    sample: list[dict[str, Any]] = []
+    seen = 0
+    limit = max(0, int(sample_ids))
+    for record in iter_source_records(
+        source, collections=(COLLECTION_NAME,), batch_size=batch_size
+    ):
         payload = (
             record.get("payload") if isinstance(record.get("payload"), Mapping) else {}
         )
         doc_id = str((payload or {}).get("doc_id") or "")
         if doc_id:
             counts[doc_id] += 1
-    return counts
+        if _record_named_vectors(record).get(IMAGE_VECTOR_NAME):
+            images += 1
+        if not record.get("id"):
+            continue
+        seen += 1
+        _reservoir_keep(sample, record, seen=seen, limit=limit, rng=rng)
+    return counts, images, sample
 
 
 def _count_real_image_vectors(client: QdrantClient) -> int:
@@ -414,21 +437,12 @@ def _count_real_image_vectors(client: QdrantClient) -> int:
 
 
 def _sample_id_report(
-    source: Path,
+    chosen: Sequence[Mapping[str, Any]],
     target: QdrantClient,
-    *,
-    sample_ids: int,
-    rng: random.Random,
 ) -> dict[str, Any]:
-    """Compare payload + text_vector for a random sample of source ids."""
-    records = [
-        rec
-        for rec in iter_source_records(source, collections=(COLLECTION_NAME,))
-        if rec.get("id")
-    ]
-    if not records:
+    """Compare payload + text_vector for a reservoir sample of source ids."""
+    if not chosen:
         return {"sampled": 0, "payload_matches": 0, "vector_matches": 0}
-    chosen = records if len(records) <= sample_ids else rng.sample(records, sample_ids)
     ids = [str(rec["id"]) for rec in chosen]
     retrieved = _retrieve_vector_map(target, collection_name=COLLECTION_NAME, ids=ids)
     payload_ok = 0
@@ -445,10 +459,7 @@ def _sample_id_report(
             k: dst_payload.get(k) for k in src_payload
         }:
             payload_ok += 1
-        src_vec_map = (
-            rec.get("vector") if isinstance(rec.get("vector"), Mapping) else {}
-        )
-        src_vec = _as_vector_list((src_vec_map or {}).get(TEXT_VECTOR_NAME))
+        src_vec = _as_vector_list(_record_named_vectors(rec).get(TEXT_VECTOR_NAME))
         dst_vec = _named_vector(point, TEXT_VECTOR_NAME)
         if (
             src_vec
@@ -472,6 +483,71 @@ def _load_query_vectors(path: Path, limit: int) -> list[list[float]]:
     if loaded.ndim == 1:
         loaded = loaded.reshape(1, -1)
     return [[float(x) for x in row] for row in loaded[:limit]]
+
+
+def sample_stored_text_vectors(
+    source: Path,
+    *,
+    max_queries: int,
+    collection_name: str = COLLECTION_NAME,
+    seed: int = 0,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+) -> tuple[list[list[float]], list[str]]:
+    """Reservoir-sample stored ``text_vector`` values (no Novita/remote embed)."""
+    rng = random.Random(seed)
+    sampled: list[tuple[list[float], str]] = []
+    seen = 0
+    limit = max(0, int(max_queries))
+    if limit == 0:
+        return [], []
+    for record in iter_source_records(
+        source, collections=(collection_name,), batch_size=batch_size
+    ):
+        text = _as_vector_list(_record_named_vectors(record).get(TEXT_VECTOR_NAME))
+        if not text:
+            continue
+        seen += 1
+        _reservoir_keep(
+            sampled,
+            (text, str(record.get("id") or "")),
+            seen=seen,
+            limit=limit,
+            rng=rng,
+        )
+    return [row[0] for row in sampled], [row[1] for row in sampled]
+
+
+def exact_top_ids_from_source(
+    source: Path,
+    queries: Sequence[Sequence[float]],
+    *,
+    limit: int = 10,
+    collection_name: str = COLLECTION_NAME,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+) -> list[list[str]]:
+    """Exact cosine top-k over streamed source points; memory O(batch + N*k)."""
+    if not queries:
+        return []
+    k = max(1, int(limit))
+    heaps: list[list[tuple[float, str]]] = [[] for _ in queries]
+    for record in iter_source_records(
+        source, collections=(collection_name,), batch_size=batch_size
+    ):
+        text = _as_vector_list(_record_named_vectors(record).get(TEXT_VECTOR_NAME))
+        point_id = str(record.get("id") or "")
+        if not text or not point_id:
+            continue
+        for index, query in enumerate(queries):
+            score = cosine_similarity(query, text)
+            heap = heaps[index]
+            item = (score, point_id)
+            if len(heap) < k:
+                heapq.heappush(heap, item)
+            elif score > heap[0][0]:
+                heapq.heapreplace(heap, item)
+    return [
+        [point_id for _score, point_id in sorted(heap, reverse=True)] for heap in heaps
+    ]
 
 
 def _search_ids(
@@ -517,32 +593,54 @@ def compare_queries(
     source: Path,
     target_url: str,
     *,
-    queries_path: Path,
+    queries_path: Path | None = None,
     limit: int = 10,
     hnsw_ef: int = 128,
     max_queries: int = DEFAULT_COMPARE_N,
+    batch_size: int = DEFAULT_BATCH_SIZE,
 ) -> dict[str, Any]:
-    """Shadow-compare top-10 embedded exact vs server HNSW for stored queries."""
-    if is_jsonl_source(source):
-        raise ValueError(
-            "--compare-queries requires an embedded Qdrant directory source"
+    """Compare streamed source exact top-k vs server HNSW.
+
+    Query vectors come from ``queries_path`` (``.npy``) or, when omitted, from
+    N reservoir-sampled stored ``text_vector`` values. Never opens
+    ``QdrantClient(path=...)`` and never calls a remote embedder.
+    """
+    source = source.resolve()
+    source_ids: list[str] = []
+    if queries_path is not None and Path(queries_path).is_file():
+        vectors = _load_query_vectors(Path(queries_path), max_queries)
+        query_source = "npy"
+    else:
+        vectors, source_ids = sample_stored_text_vectors(
+            source,
+            max_queries=max_queries,
+            batch_size=batch_size,
         )
-    vectors = _load_query_vectors(queries_path, max_queries)
-    embedded = open_embedded_source(source)
+        query_source = "stored_points"
+    if not vectors:
+        raise ValueError(
+            "no query vectors: pass --queries npy or use a source with "
+            "stored text_vector values"
+        )
+    started_exact = time.perf_counter()
+    exact_ids = exact_top_ids_from_source(
+        source,
+        vectors,
+        limit=limit,
+        batch_size=batch_size,
+    )
+    source_exact_ms = (time.perf_counter() - started_exact) * 1000.0
     server = make_qdrant_server_client(target_url)
     try:
         overlaps: list[float] = []
         top1 = 0
-        embedded_ms: list[float] = []
+        self_hits: list[bool] = []
         server_ms: list[float] = []
-        for vector in vectors:
-            left_ids, left_ms = _search_ids(
-                embedded, vector, exact=True, hnsw_ef=hnsw_ef, limit=limit
-            )
+        for index, vector in enumerate(vectors):
+            left_ids = exact_ids[index] if index < len(exact_ids) else []
             right_ids, right_ms = _search_ids(
                 server, vector, exact=False, hnsw_ef=hnsw_ef, limit=limit
             )
-            embedded_ms.append(left_ms)
             server_ms.append(right_ms)
             if left_ids and right_ids and left_ids[0] == right_ids[0]:
                 top1 += 1
@@ -551,16 +649,20 @@ def compare_queries(
             else:
                 overlap = 0.0
             overlaps.append(overlap)
+            if index < len(source_ids) and source_ids[index]:
+                self_hits.append(source_ids[index] in set(right_ids))
         n = len(vectors) or 1
-        return {
+        result: dict[str, Any] = {
             "queries": len(vectors),
+            "query_source": query_source,
             "overlap_at_10": sum(overlaps) / n if overlaps else 0.0,
             "top1_match_ratio": top1 / n,
-            "embedded_ms_p50": _percentile(embedded_ms, 50),
-            "embedded_ms_p95": _percentile(embedded_ms, 95),
+            "source_exact_ms": source_exact_ms,
             "server_ms_p50": _percentile(server_ms, 50),
             "server_ms_p95": _percentile(server_ms, 95),
         }
+        if self_hits:
+            result["self_hit_at_10"] = sum(self_hits) / float(len(self_hits))
+        return result
     finally:
-        embedded.close()
         server.close()
