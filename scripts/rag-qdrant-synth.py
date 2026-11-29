@@ -33,6 +33,7 @@ from rag.qdrant_synth import (  # noqa: E402
     SYNTH_COLLECTION_PREFIX,
     SynthCollectionError,
     format_report,
+    invalid_row_exit_code,
     open_synth_client,
     require_synth_collection,
     run_scale_bench,
@@ -115,7 +116,10 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(format_report(result), end="")
-    return 0
+    code = invalid_row_exit_code(result)
+    if code != 0:
+        print("synth bench has invalid rows", file=sys.stderr)
+    return code
 
 
 if __name__ == "__main__":

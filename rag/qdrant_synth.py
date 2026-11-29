@@ -33,7 +33,7 @@ DEFAULT_SEARCH_LIMIT = 10
 DEFAULT_QUERIES = 8
 MIN_CLUSTER_COUNT = 8
 POINTS_PER_CLUSTER = 15
-STORED_JITTER = 0.08
+STORED_JITTER = 0.03
 QUERY_NOISE = 0.015
 DEFAULT_INDEX_WAIT_S = 600.0
 DEFAULT_INDEX_POLL_S = 0.05
@@ -135,13 +135,26 @@ def unit_vector(index: int, dim: int = TEXT_EMBEDDING_DIM) -> list[float]:
 
 
 def cluster_count(n: int) -> int:
-    """Return how many Gaussian centers to use for ``n`` stored points.
+    """Return how many Gaussian centers to use for ``n`` 1x-base points.
 
-    ``max(8, N // 15)`` keeps about 15 points per cluster instead of packing
-    thousands of near-equidistant neighbors around eight shared centroids.
+    ``max(8, base_N // 15)`` is computed from the 1x size and held fixed
+    across 1x/2x/5x. Deriving from the 5x size left only ~3 points per
+    cluster at 1x and collapsed HNSW recall.
     """
     points = max(0, int(n))
     return max(MIN_CLUSTER_COUNT, points // POINTS_PER_CLUSTER)
+
+
+def resolve_synth_clusters(clusters: int | None, base_count: int | None = None) -> int:
+    """Return an explicit cluster count, or ``cluster_count`` of the 1x base.
+
+    Never uses the live collection size. ``base_count`` defaults to
+    ``DEFAULT_BASE_COUNT``.
+    """
+    if clusters is not None:
+        return max(1, int(clusters))
+    n = DEFAULT_BASE_COUNT if base_count is None else max(1, int(base_count))
+    return cluster_count(n)
 
 
 def cluster_center(cluster: int, dim: int = TEXT_EMBEDDING_DIM) -> list[float]:
@@ -424,14 +437,17 @@ def measure_search(
     wait: bool = True,
     timeout_s: float = DEFAULT_INDEX_WAIT_S,
     clusters: int | None = None,
+    base_count: int | None = None,
 ) -> dict[str, Any]:
     """Return HNSW latency (mean/p50/p95) and recall@10 versus exact search.
 
     Queries are noisy copies of stored clustered points. Waits for collection
     status green before searching. A timeout does not report a recall number;
-    the row is marked ``valid=False``.
+    the row is marked ``valid=False``. Cluster count is the 1x base
+    (``max(8, base_N // 15)``), never the current point count.
     """
     collection = require_synth_collection(collection)
+    n_clusters = resolve_synth_clusters(clusters, base_count)
     index_info = (
         wait_for_collection_indexed(client, collection, timeout_s=timeout_s)
         if wait
@@ -442,7 +458,6 @@ def measure_search(
         }
     )
     if bool(index_info.get("timed_out")):
-        n_clusters = 0 if clusters is None else max(1, int(clusters))
         return _search_result(
             valid=False,
             index_info=index_info,
@@ -450,9 +465,6 @@ def measure_search(
             reason="index_wait_timeout",
         )
     point_count = _count_points(client, collection)
-    n_clusters = (
-        cluster_count(point_count) if clusters is None else max(1, int(clusters))
-    )
     if queries <= 0:
         return _search_result(
             valid=False,
@@ -548,16 +560,16 @@ def run_scale_bench(
 
     Reports anonymous RSS, HNSW mean/p50/p95 ``qdrant_ms``, and recall@10
     versus exact search at each scale after collection status is green.
-    Cluster count is ``max(8, max_N // 15)`` so membership stays stable as the
-    collection grows. Query noise is smaller than intra-cluster jitter.
-    An index wait timeout marks the row ``valid=False`` and leaves recall
-    unset. Deletes the synth collection afterwards unless ``keep`` is true.
+    Cluster count is ``max(8, base_N // 15)`` from the 1x size, held fixed
+    across 1x/2x/5x. Query noise is smaller than intra-cluster jitter
+    (``STORED_JITTER=0.03``). An index wait timeout marks the row
+    ``valid=False`` and leaves recall unset. Deletes the synth collection
+    afterwards unless ``keep`` is true.
     """
     collection = require_synth_collection(collection)
     target_base = max(1, int(base_count))
     scale_values = [int(factor) for factor in scales]
-    max_n = target_base * max(scale_values, default=1)
-    clusters = cluster_count(max_n)
+    clusters = cluster_count(target_base)
     ensure_synth_collection(client, collection=collection, server=server)
     existing = _count_points(client, collection)
     rows: list[dict[str, Any]] = []
@@ -580,6 +592,7 @@ def run_scale_bench(
                 queries=queries,
                 timeout_s=timeout_s,
                 clusters=clusters,
+                base_count=target_base,
             )
             rss = snapshot_rss()
             row: dict[str, Any] = {
@@ -681,3 +694,11 @@ def format_report(result: Mapping[str, Any]) -> str:
             )
         )
     return "\n".join(lines) + "\n"
+
+
+def invalid_row_exit_code(result: Mapping[str, Any]) -> int:
+    """Return 1 if any bench row is invalid, otherwise 0."""
+    for row in result.get("rows") or []:
+        if isinstance(row, Mapping) and not row.get("valid", True):
+            return 1
+    return 0

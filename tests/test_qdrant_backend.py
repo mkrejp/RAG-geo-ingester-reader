@@ -60,6 +60,7 @@ from rag.qdrant_scan import (
     scan_cap_hit_stats,
 )
 from rag.qdrant_synth import (
+    DEFAULT_BASE_COUNT,
     DEFAULT_INDEX_WAIT_S,
     QUERY_NOISE,
     STORED_JITTER,
@@ -67,11 +68,13 @@ from rag.qdrant_synth import (
     SynthCollectionError,
     cluster_count,
     clustered_vector,
+    invalid_row_exit_code,
     measure_search,
     noisy_query_vector,
     parse_rss_anon_kb,
     recall_at_k,
     require_synth_collection,
+    resolve_synth_clusters,
     run_scale_bench,
     unit_vector,
     wait_for_collection_indexed,
@@ -360,7 +363,7 @@ def test_embedded_synth_1x_2x_5x(tmp_path: Path) -> None:
             assert row["qdrant_ms_p95"] >= row["qdrant_ms_p50"]
             assert row["valid"] is True
             assert row["recall_at_10"] == 1.0
-            assert row["clusters"] == cluster_count(20)
+            assert row["clusters"] == cluster_count(4)
             assert row["index_wait_timed_out"] is False
             assert int(row["python_rss_anon_kb"]) >= 0
         assert not client.collection_exists(result["collection"])
@@ -460,12 +463,19 @@ def test_parse_rss_anon_and_unit_vector() -> None:
 
 def test_clustered_vectors_and_noisy_queries() -> None:
     """Same-cluster neighbors beat other clusters; query noise stays nearest."""
+    assert STORED_JITTER == 0.03
     assert QUERY_NOISE < STORED_JITTER
+    assert cluster_count(4) == 8
     assert cluster_count(8) == 8
     assert cluster_count(119) == 8
     assert cluster_count(150) == 10
+    assert cluster_count(256) == 17
     assert cluster_count(41_000) == 2_733
-    assert cluster_count(205_000) == 13_666
+    assert resolve_synth_clusters(None, None) == cluster_count(DEFAULT_BASE_COUNT)
+    assert resolve_synth_clusters(None, 41_000) == 2_733
+    assert resolve_synth_clusters(None, 256) == 17
+    assert resolve_synth_clusters(None, 256) != cluster_count(256 * 5)
+    assert resolve_synth_clusters(99, 41_000) == 99
     dim = 32
     clusters = 4
     same_a = clustered_vector(0, clusters=clusters, dim=dim)
@@ -539,6 +549,26 @@ def test_index_timeout_marks_row_invalid() -> None:
     assert result["index_wait_timed_out"] is True
     client.query_points.assert_not_called()
     client.count.assert_not_called()
+    timed_out = measure_search(
+        client,
+        collection=SYNTH_COLLECTION,
+        queries=4,
+        timeout_s=0.0,
+    )
+    assert timed_out["clusters"] == cluster_count(DEFAULT_BASE_COUNT)
+    assert inspect.getsource(measure_search).count("cluster_count(point_count)") == 0
+
+
+def test_invalid_row_exit_code() -> None:
+    """CLI must exit 1 when any synth row is invalid."""
+    assert invalid_row_exit_code({"rows": [{"valid": True}]}) == 0
+    assert invalid_row_exit_code({"rows": []}) == 0
+    assert (
+        invalid_row_exit_code(
+            {"rows": [{"valid": False, "reason": "index_wait_timeout"}]}
+        )
+        == 1
+    )
 
 
 def test_index_timeout_default_is_ten_minutes() -> None:
