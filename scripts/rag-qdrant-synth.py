@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rag.qdrant_backend import DEFAULT_QDRANT_URL, resolve_qdrant_url  # noqa: E402
 from rag.qdrant_synth import (  # noqa: E402
     DEFAULT_BASE_COUNT,
+    DEFAULT_INDEX_WAIT_S,
     DEFAULT_QUERIES,
     SCALE_FACTORS,
     SYNTH_COLLECTION,
@@ -69,6 +70,12 @@ def main() -> int:
         help=f"Scratch collection (must start with {SYNTH_COLLECTION_PREFIX})",
     )
     parser.add_argument(
+        "--index-timeout",
+        type=float,
+        default=DEFAULT_INDEX_WAIT_S,
+        help="Seconds to wait for collection status green (default 600)",
+    )
+    parser.add_argument(
         "--keep",
         action="store_true",
         help="Do not delete the scratch collection when finished",
@@ -97,6 +104,7 @@ def main() -> int:
             queries=int(args.queries),
             keep=bool(args.keep),
             server=embedded is None,
+            timeout_s=float(args.index_timeout),
         )
     except SynthCollectionError as exc:
         print(str(exc), file=sys.stderr)

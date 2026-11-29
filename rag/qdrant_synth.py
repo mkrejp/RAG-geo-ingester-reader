@@ -31,10 +31,11 @@ SCALE_FACTORS: tuple[int, ...] = (1, 2, 5)
 DEFAULT_BASE_COUNT = 256
 DEFAULT_SEARCH_LIMIT = 10
 DEFAULT_QUERIES = 8
-DEFAULT_CLUSTER_COUNT = 8
+MIN_CLUSTER_COUNT = 8
+POINTS_PER_CLUSTER = 15
 STORED_JITTER = 0.08
-QUERY_NOISE = 0.04
-DEFAULT_INDEX_WAIT_S = 30.0
+QUERY_NOISE = 0.015
+DEFAULT_INDEX_WAIT_S = 600.0
 DEFAULT_INDEX_POLL_S = 0.05
 SYNTH_COLLECTION_PREFIX = "rag_synth_"
 SYNTH_COLLECTION = "rag_synth_k7a"
@@ -133,6 +134,16 @@ def unit_vector(index: int, dim: int = TEXT_EMBEDDING_DIM) -> list[float]:
     return _normalize([rng.gauss(0.0, 1.0) for _ in range(dim)])
 
 
+def cluster_count(n: int) -> int:
+    """Return how many Gaussian centers to use for ``n`` stored points.
+
+    ``max(8, N // 15)`` keeps about 15 points per cluster instead of packing
+    thousands of near-equidistant neighbors around eight shared centroids.
+    """
+    points = max(0, int(n))
+    return max(MIN_CLUSTER_COUNT, points // POINTS_PER_CLUSTER)
+
+
 def cluster_center(cluster: int, dim: int = TEXT_EMBEDDING_DIM) -> list[float]:
     """Return a deterministic unit centroid for Gaussian cluster ``cluster``."""
     return unit_vector(10_000_000 + int(cluster), dim=dim)
@@ -141,14 +152,14 @@ def cluster_center(cluster: int, dim: int = TEXT_EMBEDDING_DIM) -> list[float]:
 def clustered_vector(
     index: int,
     *,
-    clusters: int = DEFAULT_CLUSTER_COUNT,
+    clusters: int,
     dim: int = TEXT_EMBEDDING_DIM,
     jitter: float = STORED_JITTER,
 ) -> list[float]:
     """Return a unit vector in one of ``clusters`` Gaussian blobs.
 
-    Point ``index`` belongs to ``index % clusters``. Small jitter around the
-    centroid keeps neighbors recoverable so HNSW recall@10 stays high.
+    Point ``index`` belongs to ``index % clusters``. Intra-cluster jitter is
+    ``STORED_JITTER``; query noise must stay smaller so the source point wins.
     """
     n_clusters = max(1, int(clusters))
     center = cluster_center(int(index) % n_clusters, dim=dim)
@@ -159,12 +170,17 @@ def clustered_vector(
 def noisy_query_vector(
     index: int,
     *,
-    clusters: int = DEFAULT_CLUSTER_COUNT,
+    clusters: int,
     dim: int = TEXT_EMBEDDING_DIM,
     noise: float = QUERY_NOISE,
 ) -> list[float]:
-    """Return a noisy copy of stored point ``index`` (same cluster, extra noise)."""
-    base = clustered_vector(index, clusters=clusters, dim=dim)
+    """Return a noisy copy of stored point ``index`` (same cluster, extra noise).
+
+    ``noise`` defaults to ``QUERY_NOISE``, which is smaller than
+    ``STORED_JITTER`` so the query stays closer to its source than to other
+    members of the same cluster.
+    """
+    base = clustered_vector(index, clusters=clusters, dim=dim, jitter=STORED_JITTER)
     rng = random.Random(int(index) * 1_000_049 + 5)
     return _normalize([value + rng.gauss(0.0, noise) for value in base])
 
@@ -320,18 +336,20 @@ def upsert_synth_points(
     count: int,
     collection: str = SYNTH_COLLECTION,
     batch_size: int = 64,
+    clusters: int,
 ) -> int:
     """Insert ``count`` synthetic points starting at ``start``. Returns inserted."""
     collection = require_synth_collection(collection)
     if count <= 0:
         return 0
+    n_clusters = max(1, int(clusters))
     written = 0
     batch: list[PointStruct] = []
     for index in range(start, start + count):
         batch.append(
             PointStruct(
                 id=_point_id(index),
-                vector={TEXT_VECTOR_NAME: clustered_vector(index)},
+                vector={TEXT_VECTOR_NAME: clustered_vector(index, clusters=n_clusters)},
                 payload={"doc_id": f"synth-{index}", "source_type": "pdf_chunk"},
             )
         )
@@ -369,6 +387,33 @@ def _query_ids(
     return [str(point.id) for point in response.points], elapsed_ms
 
 
+def _search_result(
+    *,
+    valid: bool,
+    index_info: Mapping[str, Any],
+    clusters: int,
+    qdrant_ms: float | None = None,
+    qdrant_ms_p50: float | None = None,
+    qdrant_ms_p95: float | None = None,
+    recall_at_10: float | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Return a measure_search payload; invalid rows keep metrics as ``None``."""
+    timed_out = bool(index_info.get("timed_out"))
+    return {
+        "valid": valid,
+        "reason": reason,
+        "qdrant_ms": qdrant_ms,
+        "qdrant_ms_p50": qdrant_ms_p50,
+        "qdrant_ms_p95": qdrant_ms_p95,
+        "recall_at_10": recall_at_10,
+        "clusters": int(clusters),
+        "collection_status": index_info.get("status"),
+        "indexed_vectors_count": index_info.get("indexed_vectors_count"),
+        "index_wait_timed_out": timed_out,
+    }
+
+
 def measure_search(
     client: QdrantClient,
     *,
@@ -378,11 +423,13 @@ def measure_search(
     hnsw_ef: int | None = None,
     wait: bool = True,
     timeout_s: float = DEFAULT_INDEX_WAIT_S,
+    clusters: int | None = None,
 ) -> dict[str, Any]:
     """Return HNSW latency (mean/p50/p95) and recall@10 versus exact search.
 
     Queries are noisy copies of stored clustered points. Waits for collection
-    status green before searching so recall is not measured mid-index.
+    status green before searching. A timeout does not report a recall number;
+    the row is marked ``valid=False``.
     """
     collection = require_synth_collection(collection)
     index_info = (
@@ -394,26 +441,38 @@ def measure_search(
             "timed_out": False,
         }
     )
-    empty = {
-        "qdrant_ms": 0.0,
-        "qdrant_ms_p50": 0.0,
-        "qdrant_ms_p95": 0.0,
-        "recall_at_10": 0.0,
-        "collection_status": index_info.get("status"),
-        "indexed_vectors_count": index_info.get("indexed_vectors_count"),
-        "index_wait_timed_out": bool(index_info.get("timed_out")),
-    }
-    if queries <= 0:
-        return empty
+    if bool(index_info.get("timed_out")):
+        n_clusters = 0 if clusters is None else max(1, int(clusters))
+        return _search_result(
+            valid=False,
+            index_info=index_info,
+            clusters=n_clusters,
+            reason="index_wait_timeout",
+        )
     point_count = _count_points(client, collection)
+    n_clusters = (
+        cluster_count(point_count) if clusters is None else max(1, int(clusters))
+    )
+    if queries <= 0:
+        return _search_result(
+            valid=False,
+            index_info=index_info,
+            clusters=n_clusters,
+            reason="no_queries",
+        )
     if point_count <= 0:
-        return empty
+        return _search_result(
+            valid=False,
+            index_info=index_info,
+            clusters=n_clusters,
+            reason="empty_collection",
+        )
     ef = resolve_qdrant_hnsw_ef() if hnsw_ef is None else hnsw_ef
     latencies: list[float] = []
     recalls: list[float] = []
     for query_i in range(queries):
         source = query_i % point_count
-        vector = noisy_query_vector(source)
+        vector = noisy_query_vector(source, clusters=n_clusters)
         exact_ids, _ = _query_ids(
             client,
             collection,
@@ -432,15 +491,15 @@ def measure_search(
         )
         latencies.append(hnsw_ms)
         recalls.append(recall_at_k(exact_ids, hnsw_ids, k=limit))
-    return {
-        "qdrant_ms": round(sum(latencies) / float(len(latencies)), 3),
-        "qdrant_ms_p50": round(percentile(latencies, 50), 3),
-        "qdrant_ms_p95": round(percentile(latencies, 95), 3),
-        "recall_at_10": round(sum(recalls) / float(len(recalls)), 4),
-        "collection_status": index_info.get("status"),
-        "indexed_vectors_count": index_info.get("indexed_vectors_count"),
-        "index_wait_timed_out": bool(index_info.get("timed_out")),
-    }
+    return _search_result(
+        valid=True,
+        index_info=index_info,
+        clusters=n_clusters,
+        qdrant_ms=round(sum(latencies) / float(len(latencies)), 3),
+        qdrant_ms_p50=round(percentile(latencies, 50), 3),
+        qdrant_ms_p95=round(percentile(latencies, 95), 3),
+        recall_at_10=round(sum(recalls) / float(len(recalls)), 4),
+    )
 
 
 def measure_search_ms(
@@ -452,15 +511,14 @@ def measure_search_ms(
     hnsw_ef: int | None = None,
 ) -> float:
     """Return mean HNSW ``query_points`` latency in milliseconds."""
-    return float(
-        measure_search(
-            client,
-            collection=collection,
-            queries=queries,
-            limit=limit,
-            hnsw_ef=hnsw_ef,
-        )["qdrant_ms"]
-    )
+    value = measure_search(
+        client,
+        collection=collection,
+        queries=queries,
+        limit=limit,
+        hnsw_ef=hnsw_ef,
+    )["qdrant_ms"]
+    return float(value or 0.0)
 
 
 def snapshot_rss() -> dict[str, int | None]:
@@ -484,39 +542,56 @@ def run_scale_bench(
     queries: int = DEFAULT_QUERIES,
     keep: bool = False,
     server: bool = True,
+    timeout_s: float = DEFAULT_INDEX_WAIT_S,
 ) -> dict[str, Any]:
     """Grow the synth collection to 1x / 2x / 5x ``base_count`` and measure.
 
     Reports anonymous RSS, HNSW mean/p50/p95 ``qdrant_ms``, and recall@10
     versus exact search at each scale after collection status is green.
-    Stored points are Gaussian clusters; queries are noisy copies of those
-    points. Deletes the synth collection afterwards unless ``keep`` is true.
-    Refuses any name that does not start with ``rag_synth_`` before create,
-    upsert, or delete.
+    Cluster count is ``max(8, max_N // 15)`` so membership stays stable as the
+    collection grows. Query noise is smaller than intra-cluster jitter.
+    An index wait timeout marks the row ``valid=False`` and leaves recall
+    unset. Deletes the synth collection afterwards unless ``keep`` is true.
     """
     collection = require_synth_collection(collection)
     target_base = max(1, int(base_count))
+    scale_values = [int(factor) for factor in scales]
+    max_n = target_base * max(scale_values, default=1)
+    clusters = cluster_count(max_n)
     ensure_synth_collection(client, collection=collection, server=server)
     existing = _count_points(client, collection)
     rows: list[dict[str, Any]] = []
     try:
-        for factor in scales:
+        for factor in scale_values:
             want = target_base * int(factor)
             missing = want - existing
             if missing > 0:
                 upsert_synth_points(
-                    client, start=existing, count=missing, collection=collection
+                    client,
+                    start=existing,
+                    count=missing,
+                    collection=collection,
+                    clusters=clusters,
                 )
                 existing = want
-            search = measure_search(client, collection=collection, queries=queries)
+            search = measure_search(
+                client,
+                collection=collection,
+                queries=queries,
+                timeout_s=timeout_s,
+                clusters=clusters,
+            )
             rss = snapshot_rss()
             row: dict[str, Any] = {
                 "scale": int(factor),
                 "points": existing,
+                "valid": search["valid"],
+                "reason": search["reason"],
                 "qdrant_ms": search["qdrant_ms"],
                 "qdrant_ms_p50": search["qdrant_ms_p50"],
                 "qdrant_ms_p95": search["qdrant_ms_p95"],
                 "recall_at_10": search["recall_at_10"],
+                "clusters": search["clusters"],
                 "collection_status": search["collection_status"],
                 "indexed_vectors_count": search["indexed_vectors_count"],
                 "index_wait_timed_out": search["index_wait_timed_out"],
@@ -525,21 +600,34 @@ def run_scale_bench(
                 "qdrant_rss_anon_kb": rss["qdrant_rss_anon_kb"],
             }
             rows.append(row)
-            logger.info(
-                "synth scale=%sx points=%s qdrant_ms=%.3f p50=%.3f p95=%.3f "
-                "recall@10=%.4f status=%s indexed_vectors_count=%s "
-                "python_rss_anon_kb=%s qdrant_rss_anon_kb=%s",
-                factor,
-                existing,
-                search["qdrant_ms"],
-                search["qdrant_ms_p50"],
-                search["qdrant_ms_p95"],
-                search["recall_at_10"],
-                search["collection_status"],
-                search["indexed_vectors_count"],
-                rss["python_rss_anon_kb"],
-                rss["qdrant_rss_anon_kb"],
-            )
+            if search["valid"]:
+                logger.info(
+                    "synth scale=%sx points=%s clusters=%s qdrant_ms=%.3f "
+                    "p50=%.3f p95=%.3f recall@10=%.4f status=%s "
+                    "indexed_vectors_count=%s python_rss_anon_kb=%s "
+                    "qdrant_rss_anon_kb=%s",
+                    factor,
+                    existing,
+                    search["clusters"],
+                    search["qdrant_ms"],
+                    search["qdrant_ms_p50"],
+                    search["qdrant_ms_p95"],
+                    search["recall_at_10"],
+                    search["collection_status"],
+                    search["indexed_vectors_count"],
+                    rss["python_rss_anon_kb"],
+                    rss["qdrant_rss_anon_kb"],
+                )
+            else:
+                logger.warning(
+                    "synth scale=%sx points=%s INVALID reason=%s status=%s "
+                    "indexed_vectors_count=%s",
+                    factor,
+                    existing,
+                    search["reason"],
+                    search["collection_status"],
+                    search["indexed_vectors_count"],
+                )
     finally:
         if not keep and client.collection_exists(collection):
             client.delete_collection(collection)
@@ -567,9 +655,9 @@ def open_synth_client(
 def format_report(result: Mapping[str, Any]) -> str:
     """Return a TSV of scale / points / latency percentiles / recall / RSS."""
     lines = [
-        "scale\tpoints\tqdrant_ms\tqdrant_ms_p50\tqdrant_ms_p95\t"
-        "recall_at_10\tcollection_status\tindexed_vectors_count\t"
-        "python_rss_anon_kb\tqdrant_rss_anon_kb",
+        "scale\tpoints\tvalid\tclusters\tqdrant_ms\tqdrant_ms_p50\t"
+        "qdrant_ms_p95\trecall_at_10\tcollection_status\t"
+        "indexed_vectors_count\tpython_rss_anon_kb\tqdrant_rss_anon_kb",
     ]
     for row in result.get("rows") or []:
         if not isinstance(row, Mapping):
@@ -579,6 +667,8 @@ def format_report(result: Mapping[str, Any]) -> str:
                 [
                     f"{row.get('scale')}x",
                     str(row.get("points")),
+                    str(row.get("valid")),
+                    str(row.get("clusters")),
                     str(row.get("qdrant_ms")),
                     str(row.get("qdrant_ms_p50")),
                     str(row.get("qdrant_ms_p95")),
