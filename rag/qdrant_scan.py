@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterator
 from typing import Any
 
@@ -13,23 +14,33 @@ from rag.qdrant_backend import resolve_scan_batch, resolve_scan_max_points
 
 logger = get_logger("rag.qdrant_scan")
 
-_scan_cap_hits: list[dict[str, Any]] = []
+SCAN_CAP_HIT_LIMIT = 32
+_scan_cap_hits: deque[dict[str, Any]] = deque(maxlen=SCAN_CAP_HIT_LIMIT)
+_scan_cap_hit_total = 0
 
 
 def reset_scan_cap_hits() -> None:
     """Clear recorded scan-cap events (tests and process start)."""
+    global _scan_cap_hit_total
     _scan_cap_hits.clear()
+    _scan_cap_hit_total = 0
 
 
 def record_scan_cap_hit(
     collection_name: str, *, cap: int, yielded: int
 ) -> dict[str, Any]:
-    """Record that a full-collection scroll stopped at ``cap`` points."""
+    """Record that a full-collection scroll stopped at ``cap`` points.
+
+    Keeps the last ``SCAN_CAP_HIT_LIMIT`` events so a hot process cannot grow
+    the list without bound. ``scan_cap_hits`` is the lifetime total.
+    """
+    global _scan_cap_hit_total
     event = {
         "collection": collection_name,
         "cap": int(cap),
         "yielded": int(yielded),
     }
+    _scan_cap_hit_total += 1
     _scan_cap_hits.append(event)
     return event
 
@@ -44,8 +55,10 @@ def scan_cap_hit_stats() -> dict[str, Any]:
         }
     )
     return {
-        "scan_capped": bool(_scan_cap_hits),
-        "scan_cap_hits": len(_scan_cap_hits),
+        "scan_capped": _scan_cap_hit_total > 0,
+        "scan_cap_hits": _scan_cap_hit_total,
+        "scan_cap_hits_retained": len(_scan_cap_hits),
+        "scan_cap_hit_limit": SCAN_CAP_HIT_LIMIT,
         "scan_cap_collections": collections,
         "scan_max_points": resolve_scan_max_points(),
     }

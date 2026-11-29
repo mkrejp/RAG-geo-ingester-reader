@@ -9,6 +9,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -52,6 +53,7 @@ from rag.qdrant_backend import (
 )
 from rag.qdrant_migrate import migrate
 from rag.qdrant_scan import (
+    SCAN_CAP_HIT_LIMIT,
     iter_scrolled_points,
     record_scan_cap_hit,
     reset_scan_cap_hits,
@@ -60,11 +62,14 @@ from rag.qdrant_scan import (
 from rag.qdrant_synth import (
     SYNTH_COLLECTION,
     SynthCollectionError,
+    clustered_vector,
+    noisy_query_vector,
     parse_rss_anon_kb,
     recall_at_k,
     require_synth_collection,
     run_scale_bench,
     unit_vector,
+    wait_for_collection_indexed,
 )
 from rag.vectorstore import TEXT_VECTOR_NAME, open_qdrant
 from tests.conftest import AUTH_HEADERS, patched_embeddings
@@ -190,6 +195,26 @@ def test_iter_scrolled_points_honors_max_points(
         assert stats["scan_max_points"] == 2
     finally:
         client.close()
+        reset_scan_cap_hits()
+
+
+def test_scan_cap_hits_are_bounded() -> None:
+    """Scan-cap event list keeps the last N hits and a lifetime total."""
+    reset_scan_cap_hits()
+    extra = 10
+    try:
+        for index in range(SCAN_CAP_HIT_LIMIT + extra):
+            record_scan_cap_hit(f"cap_{index}", cap=1, yielded=1)
+        stats = scan_cap_hit_stats()
+        assert stats["scan_cap_hit_limit"] == SCAN_CAP_HIT_LIMIT
+        assert stats["scan_cap_hits"] == SCAN_CAP_HIT_LIMIT + extra
+        assert stats["scan_cap_hits_retained"] == SCAN_CAP_HIT_LIMIT
+        collections = stats["scan_cap_collections"]
+        assert isinstance(collections, list)
+        assert "cap_0" not in collections
+        assert f"cap_{SCAN_CAP_HIT_LIMIT + extra - 1}" in collections
+        assert stats["scan_capped"] is True
+    finally:
         reset_scan_cap_hits()
 
 
@@ -329,6 +354,7 @@ def test_embedded_synth_1x_2x_5x(tmp_path: Path) -> None:
             assert row["qdrant_ms_p50"] >= 0.0
             assert row["qdrant_ms_p95"] >= row["qdrant_ms_p50"]
             assert row["recall_at_10"] == 1.0
+            assert row["index_wait_timed_out"] is False
             assert int(row["python_rss_anon_kb"]) >= 0
         assert not client.collection_exists(result["collection"])
     finally:
@@ -423,3 +449,50 @@ def test_parse_rss_anon_and_unit_vector() -> None:
     assert abs(cosine) < 0.5
     assert recall_at_k(["a", "b", "c"], ["b", "c", "d"], k=3) == pytest.approx(2 / 3)
     assert recall_at_k(["a", "b"], ["a", "b"], k=10) == 1.0
+
+
+def test_clustered_vectors_and_noisy_queries() -> None:
+    """Same-cluster neighbors beat other clusters; noisy queries stay nearest."""
+    dim = 32
+    clusters = 4
+    same_a = clustered_vector(0, clusters=clusters, dim=dim)
+    same_b = clustered_vector(4, clusters=clusters, dim=dim)
+    other = clustered_vector(1, clusters=clusters, dim=dim)
+
+    def cosine(left: list[float], right: list[float]) -> float:
+        """Return the dot product of two unit vectors."""
+        return sum(a * b for a, b in zip(left, right, strict=True))
+
+    assert cosine(same_a, same_b) > cosine(same_a, other)
+    query = noisy_query_vector(0, clusters=clusters, dim=dim)
+    stored_match = clustered_vector(0, clusters=clusters, dim=dim)
+    stored_other = clustered_vector(1, clusters=clusters, dim=dim)
+    assert cosine(query, stored_match) > cosine(query, stored_other)
+
+
+def test_wait_for_collection_indexed_until_green() -> None:
+    """Index wait polls until status is green, then returns indexed counts."""
+    client = MagicMock()
+    client.collection_exists.return_value = True
+    client.get_collection.side_effect = [
+        SimpleNamespace(
+            status="yellow",
+            optimizer_status="ok",
+            points_count=10,
+            indexed_vectors_count=0,
+        ),
+        SimpleNamespace(
+            status="green",
+            optimizer_status="ok",
+            points_count=10,
+            indexed_vectors_count=10,
+        ),
+    ]
+    info = wait_for_collection_indexed(
+        client, SYNTH_COLLECTION, timeout_s=1.0, poll_s=0.0
+    )
+    assert info["ready"] is True
+    assert info["timed_out"] is False
+    assert info["status"] == "green"
+    assert info["indexed_vectors_count"] == 10
+    assert client.get_collection.call_count == 2

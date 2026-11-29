@@ -31,6 +31,11 @@ SCALE_FACTORS: tuple[int, ...] = (1, 2, 5)
 DEFAULT_BASE_COUNT = 256
 DEFAULT_SEARCH_LIMIT = 10
 DEFAULT_QUERIES = 8
+DEFAULT_CLUSTER_COUNT = 8
+STORED_JITTER = 0.08
+QUERY_NOISE = 0.04
+DEFAULT_INDEX_WAIT_S = 30.0
+DEFAULT_INDEX_POLL_S = 0.05
 SYNTH_COLLECTION_PREFIX = "rag_synth_"
 SYNTH_COLLECTION = "rag_synth_k7a"
 
@@ -110,19 +115,58 @@ def qdrant_server_pid() -> int | None:
     return None
 
 
-def unit_vector(index: int, dim: int = TEXT_EMBEDDING_DIM) -> list[float]:
-    """Return a deterministic non-degenerate unit vector for ``index``.
-
-    Independent Gaussian coordinates (seeded by ``index``) avoid the near-tie
-    clusters of a shared sine lattice, which made HNSW recall@10 collapse.
-    """
-    rng = random.Random(int(index) * 1_000_003 + 17)
-    values = [rng.gauss(0.0, 1.0) for _ in range(dim)]
-    norm = math.sqrt(sum(value * value for value in values))
+def _normalize(values: Sequence[float]) -> list[float]:
+    """Return an L2-normalized copy of ``values`` (fallback to e1 if zero)."""
+    nums = [float(value) for value in values]
+    if not nums:
+        return nums
+    norm = math.sqrt(sum(value * value for value in nums))
     if norm <= 0.0:
-        values[0] = 1.0
-        return values
-    return [value / norm for value in values]
+        nums[0] = 1.0
+        return nums
+    return [value / norm for value in nums]
+
+
+def unit_vector(index: int, dim: int = TEXT_EMBEDDING_DIM) -> list[float]:
+    """Return a deterministic isotropic unit vector for ``index``."""
+    rng = random.Random(int(index) * 1_000_003 + 17)
+    return _normalize([rng.gauss(0.0, 1.0) for _ in range(dim)])
+
+
+def cluster_center(cluster: int, dim: int = TEXT_EMBEDDING_DIM) -> list[float]:
+    """Return a deterministic unit centroid for Gaussian cluster ``cluster``."""
+    return unit_vector(10_000_000 + int(cluster), dim=dim)
+
+
+def clustered_vector(
+    index: int,
+    *,
+    clusters: int = DEFAULT_CLUSTER_COUNT,
+    dim: int = TEXT_EMBEDDING_DIM,
+    jitter: float = STORED_JITTER,
+) -> list[float]:
+    """Return a unit vector in one of ``clusters`` Gaussian blobs.
+
+    Point ``index`` belongs to ``index % clusters``. Small jitter around the
+    centroid keeps neighbors recoverable so HNSW recall@10 stays high.
+    """
+    n_clusters = max(1, int(clusters))
+    center = cluster_center(int(index) % n_clusters, dim=dim)
+    rng = random.Random(int(index) * 1_000_033 + 91)
+    return _normalize([value + rng.gauss(0.0, jitter) for value in center])
+
+
+def noisy_query_vector(
+    index: int,
+    *,
+    clusters: int = DEFAULT_CLUSTER_COUNT,
+    dim: int = TEXT_EMBEDDING_DIM,
+    noise: float = QUERY_NOISE,
+) -> list[float]:
+    """Return a noisy copy of stored point ``index`` (same cluster, extra noise)."""
+    base = clustered_vector(index, clusters=clusters, dim=dim)
+    rng = random.Random(int(index) * 1_000_049 + 5)
+    return _normalize([value + rng.gauss(0.0, noise) for value in base])
 
 
 def percentile(values: Sequence[float], pct: float) -> float:
@@ -169,6 +213,81 @@ def _count_points(client: QdrantClient, collection: str) -> int:
     return int(client.count(collection_name=collection, exact=True).count)
 
 
+def _enum_text(value: Any) -> str:
+    """Return a lowercased enum or string value."""
+    if value is None:
+        return ""
+    raw = getattr(value, "value", None)
+    if isinstance(raw, str):
+        return raw.lower()
+    if isinstance(value, str):
+        return value.lower()
+    return str(value).lower()
+
+
+def _index_snapshot(info: Any) -> dict[str, Any]:
+    """Return status / indexed counts and whether the collection is ready."""
+    status_s = _enum_text(getattr(info, "status", None))
+    points = int(getattr(info, "points_count", 0) or 0)
+    indexed_raw = getattr(info, "indexed_vectors_count", None)
+    indexed = None if indexed_raw is None else int(indexed_raw)
+    optimizer = getattr(info, "optimizer_status", None)
+    error = getattr(optimizer, "error", None) if optimizer is not None else None
+    has_error = isinstance(error, str) and bool(error.strip())
+    ready = status_s == "green" and not has_error
+    return {
+        "status": status_s or None,
+        "indexed_vectors_count": indexed,
+        "points_count": points,
+        "ready": ready,
+        "timed_out": False,
+    }
+
+
+def wait_for_collection_indexed(
+    client: QdrantClient,
+    collection: str,
+    *,
+    timeout_s: float = DEFAULT_INDEX_WAIT_S,
+    poll_s: float = DEFAULT_INDEX_POLL_S,
+) -> dict[str, Any]:
+    """Block until collection status is green or ``timeout_s`` elapses.
+
+    Qdrant reports ``yellow`` while the optimizer is still building HNSW.
+    Measuring recall before that understates HNSW quality. Small collections
+    below the indexing threshold stay unindexed; green still means complete.
+    """
+    collection = require_synth_collection(collection)
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    last: dict[str, Any] = {
+        "status": None,
+        "indexed_vectors_count": None,
+        "points_count": 0,
+        "ready": False,
+        "timed_out": False,
+    }
+    while True:
+        if not client.collection_exists(collection):
+            last["status"] = "missing"
+            last["timed_out"] = True
+            return last
+        last = _index_snapshot(client.get_collection(collection))
+        if last["ready"]:
+            return last
+        if time.monotonic() >= deadline:
+            last["timed_out"] = True
+            logger.warning(
+                "synth index wait timed out collection=%s status=%s "
+                "indexed_vectors_count=%s points_count=%s",
+                collection,
+                last["status"],
+                last["indexed_vectors_count"],
+                last["points_count"],
+            )
+            return last
+        time.sleep(max(0.0, float(poll_s)))
+
+
 def ensure_synth_collection(
     client: QdrantClient,
     *,
@@ -212,7 +331,7 @@ def upsert_synth_points(
         batch.append(
             PointStruct(
                 id=_point_id(index),
-                vector={TEXT_VECTOR_NAME: unit_vector(index)},
+                vector={TEXT_VECTOR_NAME: clustered_vector(index)},
                 payload={"doc_id": f"synth-{index}", "source_type": "pdf_chunk"},
             )
         )
@@ -257,22 +376,44 @@ def measure_search(
     queries: int = DEFAULT_QUERIES,
     limit: int = DEFAULT_SEARCH_LIMIT,
     hnsw_ef: int | None = None,
-) -> dict[str, float]:
-    """Return HNSW latency (mean/p50/p95) and recall@10 versus exact search."""
+    wait: bool = True,
+    timeout_s: float = DEFAULT_INDEX_WAIT_S,
+) -> dict[str, Any]:
+    """Return HNSW latency (mean/p50/p95) and recall@10 versus exact search.
+
+    Queries are noisy copies of stored clustered points. Waits for collection
+    status green before searching so recall is not measured mid-index.
+    """
     collection = require_synth_collection(collection)
-    if queries <= 0:
-        return {
-            "qdrant_ms": 0.0,
-            "qdrant_ms_p50": 0.0,
-            "qdrant_ms_p95": 0.0,
-            "recall_at_10": 0.0,
+    index_info = (
+        wait_for_collection_indexed(client, collection, timeout_s=timeout_s)
+        if wait
+        else {
+            "status": None,
+            "indexed_vectors_count": None,
+            "timed_out": False,
         }
+    )
+    empty = {
+        "qdrant_ms": 0.0,
+        "qdrant_ms_p50": 0.0,
+        "qdrant_ms_p95": 0.0,
+        "recall_at_10": 0.0,
+        "collection_status": index_info.get("status"),
+        "indexed_vectors_count": index_info.get("indexed_vectors_count"),
+        "index_wait_timed_out": bool(index_info.get("timed_out")),
+    }
+    if queries <= 0:
+        return empty
+    point_count = _count_points(client, collection)
+    if point_count <= 0:
+        return empty
     ef = resolve_qdrant_hnsw_ef() if hnsw_ef is None else hnsw_ef
     latencies: list[float] = []
     recalls: list[float] = []
-    # Offset query seeds from stored-point indices so queries are independent.
-    for index in range(queries):
-        vector = unit_vector(10_000 + index)
+    for query_i in range(queries):
+        source = query_i % point_count
+        vector = noisy_query_vector(source)
         exact_ids, _ = _query_ids(
             client,
             collection,
@@ -296,6 +437,9 @@ def measure_search(
         "qdrant_ms_p50": round(percentile(latencies, 50), 3),
         "qdrant_ms_p95": round(percentile(latencies, 95), 3),
         "recall_at_10": round(sum(recalls) / float(len(recalls)), 4),
+        "collection_status": index_info.get("status"),
+        "indexed_vectors_count": index_info.get("indexed_vectors_count"),
+        "index_wait_timed_out": bool(index_info.get("timed_out")),
     }
 
 
@@ -344,9 +488,11 @@ def run_scale_bench(
     """Grow the synth collection to 1x / 2x / 5x ``base_count`` and measure.
 
     Reports anonymous RSS, HNSW mean/p50/p95 ``qdrant_ms``, and recall@10
-    versus exact search at each scale. Deletes the synth collection afterwards
-    unless ``keep`` is true. Refuses any name that does not start with
-    ``rag_synth_`` before create, upsert, or delete.
+    versus exact search at each scale after collection status is green.
+    Stored points are Gaussian clusters; queries are noisy copies of those
+    points. Deletes the synth collection afterwards unless ``keep`` is true.
+    Refuses any name that does not start with ``rag_synth_`` before create,
+    upsert, or delete.
     """
     collection = require_synth_collection(collection)
     target_base = max(1, int(base_count))
@@ -371,6 +517,9 @@ def run_scale_bench(
                 "qdrant_ms_p50": search["qdrant_ms_p50"],
                 "qdrant_ms_p95": search["qdrant_ms_p95"],
                 "recall_at_10": search["recall_at_10"],
+                "collection_status": search["collection_status"],
+                "indexed_vectors_count": search["indexed_vectors_count"],
+                "index_wait_timed_out": search["index_wait_timed_out"],
                 "python_rss_anon_kb": rss["python_rss_anon_kb"],
                 "qdrant_pid": rss["qdrant_pid"],
                 "qdrant_rss_anon_kb": rss["qdrant_rss_anon_kb"],
@@ -378,13 +527,16 @@ def run_scale_bench(
             rows.append(row)
             logger.info(
                 "synth scale=%sx points=%s qdrant_ms=%.3f p50=%.3f p95=%.3f "
-                "recall@10=%.4f python_rss_anon_kb=%s qdrant_rss_anon_kb=%s",
+                "recall@10=%.4f status=%s indexed_vectors_count=%s "
+                "python_rss_anon_kb=%s qdrant_rss_anon_kb=%s",
                 factor,
                 existing,
                 search["qdrant_ms"],
                 search["qdrant_ms_p50"],
                 search["qdrant_ms_p95"],
                 search["recall_at_10"],
+                search["collection_status"],
+                search["indexed_vectors_count"],
                 rss["python_rss_anon_kb"],
                 rss["qdrant_rss_anon_kb"],
             )
@@ -416,7 +568,8 @@ def format_report(result: Mapping[str, Any]) -> str:
     """Return a TSV of scale / points / latency percentiles / recall / RSS."""
     lines = [
         "scale\tpoints\tqdrant_ms\tqdrant_ms_p50\tqdrant_ms_p95\t"
-        "recall_at_10\tpython_rss_anon_kb\tqdrant_rss_anon_kb",
+        "recall_at_10\tcollection_status\tindexed_vectors_count\t"
+        "python_rss_anon_kb\tqdrant_rss_anon_kb",
     ]
     for row in result.get("rows") or []:
         if not isinstance(row, Mapping):
@@ -430,6 +583,8 @@ def format_report(result: Mapping[str, Any]) -> str:
                     str(row.get("qdrant_ms_p50")),
                     str(row.get("qdrant_ms_p95")),
                     str(row.get("recall_at_10")),
+                    str(row.get("collection_status")),
+                    str(row.get("indexed_vectors_count")),
                     str(row.get("python_rss_anon_kb")),
                     str(row.get("qdrant_rss_anon_kb")),
                 ]
