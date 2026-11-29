@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
@@ -10,13 +11,12 @@ from typing import Any, Iterator, Mapping, Sequence
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import ScoredPoint
 from qdrant_client.models import (
-    Distance,
     FieldCondition,
     Filter,
     MatchValue,
     PayloadSchemaType,
     PointStruct,
-    VectorParams,
+    SearchParams,
 )
 
 from rag.config import COLLECTION_NAME, LOCALITY_LINKS_COLLECTION
@@ -44,6 +44,21 @@ from rag.payloads import (
     chunk_text_sha256,
     knowledge_point_id_for_link,
 )
+from rag.qdrant_backend import (
+    QdrantSchemaMismatchError,
+    backend_marker_path_for_mode,
+    knowledge_collection_kwargs,
+    locality_links_collection_kwargs,
+    make_qdrant_client,
+    payload_index_schema,
+    qdrant_mode_is_server,
+    resolve_qdrant_hnsw_ef,
+    resolve_qdrant_server_dir,
+    resolve_qdrant_warmup_n,
+    resolve_warmup_vectors_path,
+    startup_backfill_enabled,
+)
+from rag.qdrant_scan import iter_scrolled_points
 
 BACKEND_MARKER_NAME = "embedding_backend.json"
 MARKER_SCHEMA_VERSION = 2
@@ -87,7 +102,7 @@ logger = get_logger("rag.vectorstore")
 
 def backend_marker_path(qdrant_dir: Path | str) -> Path:
     """Return the sidecar file that records the provider used for this index."""
-    return Path(qdrant_dir).resolve().parent / BACKEND_MARKER_NAME
+    return backend_marker_path_for_mode(qdrant_dir)
 
 
 def expected_marker_payload() -> dict[str, Any]:
@@ -249,7 +264,7 @@ def ensure_payload_indexes(
             client.create_payload_index(
                 collection_name=collection_name,
                 field_name=field_name,
-                field_schema=schema,
+                field_schema=payload_index_schema(schema),
             )
         except Exception as exc:  # noqa: BLE001 - index may already exist
             logger.debug(
@@ -269,7 +284,7 @@ def ensure_locality_links_collection(client: QdrantClient) -> None:
     if not client.collection_exists(LOCALITY_LINKS_COLLECTION):
         client.create_collection(
             collection_name=LOCALITY_LINKS_COLLECTION,
-            vectors_config={},
+            **locality_links_collection_kwargs(),
         )
         logger.info(
             "Created payload-only collection %s (no vectors)",
@@ -287,7 +302,7 @@ def _ensure_locality_link_indexes(client: QdrantClient) -> None:
             client.create_payload_index(
                 collection_name=LOCALITY_LINKS_COLLECTION,
                 field_name=field_name,
-                field_schema=field_schema,
+                field_schema=payload_index_schema(field_schema),
             )
         except Exception as exc:  # noqa: BLE001 - index may already exist
             logger.debug(
@@ -337,40 +352,32 @@ def backfill_chunk_payload_fields(
         return {"scanned": 0, "updated": 0}
     scanned = 0
     updated = 0
-    next_offset: Any = None
-    while True:
-        batch, next_offset = client.scroll(
+    for point in iter_scrolled_points(
+        client,
+        collection_name,
+        with_payload=True,
+        with_vectors=False,
+    ):
+        scanned += 1
+        payload = point.payload or {}
+        patch: dict[str, Any] = {}
+        if "localities" not in payload or payload.get("localities") is None:
+            patch["localities"] = []
+        if "cast_obce" not in payload or payload.get("cast_obce") is None:
+            patch["cast_obce"] = []
+        if not payload.get("chunk_sha256"):
+            text = payload.get("text") or payload.get("content_summary") or ""
+            if text:
+                patch["chunk_sha256"] = chunk_text_sha256(str(text))
+        if not patch:
+            continue
+        client.set_payload(
             collection_name=collection_name,
-            limit=64,
-            offset=next_offset,
-            with_payload=True,
-            with_vectors=False,
+            payload=patch,
+            points=[point.id],
+            wait=True,
         )
-        if not batch:
-            break
-        for point in batch:
-            scanned += 1
-            payload = point.payload or {}
-            patch: dict[str, Any] = {}
-            if "localities" not in payload or payload.get("localities") is None:
-                patch["localities"] = []
-            if "cast_obce" not in payload or payload.get("cast_obce") is None:
-                patch["cast_obce"] = []
-            if not payload.get("chunk_sha256"):
-                text = payload.get("text") or payload.get("content_summary") or ""
-                if text:
-                    patch["chunk_sha256"] = chunk_text_sha256(str(text))
-            if not patch:
-                continue
-            client.set_payload(
-                collection_name=collection_name,
-                payload=patch,
-                points=[point.id],
-                wait=True,
-            )
-            updated += 1
-        if next_offset is None:
-            break
+        updated += 1
     if updated:
         logger.info(
             "Backfilled chunk payload fields on %s: scanned=%s updated=%s",
@@ -423,33 +430,25 @@ def retrieve_knowledge_point_for_link(
     wanted = _as_chunk_index(payload.get("chunk_index"))
     if not doc_id or wanted is None:
         return None
-    next_offset: Any = None
-    while True:
-        batch, next_offset = client.scroll(
-            collection_name=collection_name,
-            scroll_filter=Filter(
-                must=[
-                    FieldCondition(
-                        key="doc_id",
-                        match=MatchValue(value=doc_id),
-                    )
-                ]
-            ),
-            limit=64,
-            offset=next_offset,
-            with_payload=True,
-            with_vectors=False,
-        )
-        if not batch:
-            break
-        for point in batch:
-            item = point.payload or {}
-            if str(item.get("source_type") or "") != "pdf_chunk":
-                continue
-            if _as_chunk_index(item.get("chunk_index")) == wanted:
-                return point
-        if next_offset is None:
-            break
+    for point in iter_scrolled_points(
+        client,
+        collection_name,
+        scroll_filter=Filter(
+            must=[
+                FieldCondition(
+                    key="doc_id",
+                    match=MatchValue(value=doc_id),
+                )
+            ]
+        ),
+        with_payload=True,
+        with_vectors=False,
+    ):
+        item = point.payload or {}
+        if str(item.get("source_type") or "") != "pdf_chunk":
+            continue
+        if _as_chunk_index(item.get("chunk_index")) == wanted:
+            return point
     return None
 
 
@@ -728,21 +727,17 @@ def list_locality_links(
         }
     )
     gathered: list[Any] = []
-    next_offset: Any = None
     target = offset_n + limit_n + 1
-    while len(gathered) < target:
-        batch, next_offset = client.scroll(
-            collection_name=LOCALITY_LINKS_COLLECTION,
-            scroll_filter=scroll_filter,
-            limit=min(100, target - len(gathered)),
-            offset=next_offset,
-            with_payload=True,
-            with_vectors=False,
-        )
-        if not batch:
-            break
-        gathered.extend(batch)
-        if next_offset is None:
+    for point in iter_scrolled_points(
+        client,
+        LOCALITY_LINKS_COLLECTION,
+        scroll_filter=scroll_filter,
+        with_payload=True,
+        with_vectors=False,
+        max_points=target,
+    ):
+        gathered.append(point)
+        if len(gathered) >= target:
             break
     page = gathered[offset_n : offset_n + limit_n]
     links: list[dict[str, Any]] = []
@@ -762,22 +757,14 @@ def list_locality_links(
 def _iter_locality_link_points(
     client: QdrantClient,
 ) -> Iterator[Any]:
-    """Yield every locality_links point (payload only, no vectors)."""
+    """Yield locality_links points (payload only, no vectors), with scan caps."""
     ensure_locality_links_collection(client)
-    next_offset: Any = None
-    while True:
-        batch, next_offset = client.scroll(
-            collection_name=LOCALITY_LINKS_COLLECTION,
-            limit=100,
-            offset=next_offset,
-            with_payload=True,
-            with_vectors=False,
-        )
-        if not batch:
-            break
-        yield from batch
-        if next_offset is None:
-            break
+    yield from iter_scrolled_points(
+        client,
+        LOCALITY_LINKS_COLLECTION,
+        with_payload=True,
+        with_vectors=False,
+    )
 
 
 def verify_locality_link(
@@ -901,16 +888,20 @@ def open_qdrant(
 ) -> QdrantClient:
     """Open or create the local collection with named ``text_vector`` + ``image_vector``.
 
-    Collections with a single unnamed vector are recreated. Re-ingest after recreate.
-    Also ensures the payload-only ``locality_links`` collection exists (never
-    deletes it). Existing knowledge points missing ``chunk_sha256`` /
-    ``localities`` / ``cast_obce`` are updated with ``set_payload`` only.
+    Embedded mode: collections with a single unnamed vector are recreated.
+    Server mode: layout or marker mismatch **raises** and never calls
+    ``delete_collection``. Also ensures the payload-only ``locality_links``
+    collection exists (never deletes it). Existing knowledge points missing
+    ``chunk_sha256`` / ``localities`` / ``cast_obce`` are updated with
+    ``set_payload`` only when ``RAG_STARTUP_BACKFILL`` is enabled.
     """
+    if qdrant_mode_is_server():
+        resolve_qdrant_server_dir().mkdir(parents=True, exist_ok=True)
     marker_path = backend_marker_path(qdrant_dir)
     marker = _read_backend_marker(marker_path)
     expected_marker = expected_marker_payload()
 
-    client = QdrantClient(path=str(qdrant_dir))
+    client = make_qdrant_client(qdrant_dir)
     if collection_name == LOCALITY_LINKS_COLLECTION:
         ensure_locality_links_collection(client)
         return client
@@ -924,6 +915,20 @@ def open_qdrant(
         provider_mismatch = _backend_mismatch(marker)
         layout_bad = legacy_layout or _layout_mismatch(named_sizes)
         if layout_bad or provider_mismatch:
+            if qdrant_mode_is_server():
+                logger.error(
+                    "Refusing to delete Qdrant collection %s in server mode "
+                    "(legacy=%s layout=%s marker_mismatch=%s)",
+                    collection_name,
+                    legacy_layout,
+                    named_sizes,
+                    provider_mismatch,
+                )
+                raise QdrantSchemaMismatchError(
+                    "Qdrant collection "
+                    f"{collection_name} layout/marker mismatch in server mode; "
+                    "refusing delete_collection"
+                )
             logger.warning(
                 "Recreating Qdrant collection %s (legacy=%s layout=%s marker_mismatch=%s)",
                 collection_name,
@@ -936,14 +941,7 @@ def open_qdrant(
     if not client.collection_exists(collection_name):
         client.create_collection(
             collection_name=collection_name,
-            vectors_config={
-                TEXT_VECTOR_NAME: VectorParams(
-                    size=TEXT_EMBEDDING_DIM, distance=Distance.COSINE
-                ),
-                IMAGE_VECTOR_NAME: VectorParams(
-                    size=IMAGE_EMBEDDING_DIM, distance=Distance.COSINE
-                ),
-            },
+            **knowledge_collection_kwargs(),
         )
         logger.warning(
             "Created named-vector collection %s (%s=%s, %s=%s). Re-ingest required.",
@@ -955,7 +953,8 @@ def open_qdrant(
         )
     _write_backend_marker(marker_path, expected_marker)
     ensure_payload_indexes(client, collection_name=collection_name)
-    backfill_chunk_payload_fields(client, collection_name=collection_name)
+    if startup_backfill_enabled():
+        backfill_chunk_payload_fields(client, collection_name=collection_name)
     ensure_locality_links_collection(client)
     return client
 
@@ -976,16 +975,29 @@ def search_similar(
     ``retracted``. Missing ``doc_status`` counts as active. Pass
     ``include_superseded=True`` to return them.
     """
+    search_params = None
+    if qdrant_mode_is_server():
+        search_params = SearchParams(hnsw_ef=resolve_qdrant_hnsw_ef())
+    started = time.perf_counter()
     response = client.query_points(
         collection_name=collection_name,
         query=list(query_vector),
         using=vector_name,
         limit=limit,
         with_payload=True,
+        search_params=search_params,
         query_filter=merge_query_filters(
             query_filter,
             document_lifecycle_filter(include_superseded=include_superseded),
         ),
+    )
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    logger.info(
+        "qdrant_ms=%.2f collection=%s limit=%s vector=%s",
+        elapsed_ms,
+        collection_name,
+        limit,
+        vector_name,
     )
     return list(response.points)
 
@@ -1017,3 +1029,95 @@ def build_named_vector(
 def ingest_text_dim() -> int:
     """Return ingest-side text dimension (BGE-M3 family)."""
     return provider_text_dim(resolve_embedding_provider_ingest())
+
+
+def _vectors_from_npy(path: Path, limit: int) -> list[list[float]]:
+    """Load up to ``limit`` query vectors from a ``.npy`` file."""
+    import numpy as np
+
+    loaded = np.load(path)
+    if loaded.ndim == 1:
+        loaded = loaded.reshape(1, -1)
+    rows = loaded[:limit]
+    return [[float(value) for value in row] for row in rows]
+
+
+def _vectors_from_collection(
+    client: QdrantClient,
+    *,
+    collection_name: str,
+    limit: int,
+) -> list[list[float]]:
+    """Scroll stored ``text_vector`` values for warm-up (no remote embed)."""
+    if not client.collection_exists(collection_name):
+        return []
+    batch, _offset = client.scroll(
+        collection_name=collection_name,
+        limit=limit,
+        with_payload=False,
+        with_vectors=[TEXT_VECTOR_NAME],
+    )
+    out: list[list[float]] = []
+    for point in batch:
+        raw = point.vector
+        vector: Any = None
+        if isinstance(raw, Mapping):
+            vector = raw.get(TEXT_VECTOR_NAME)
+        elif raw is not None:
+            vector = raw
+        if vector is None:
+            continue
+        if hasattr(vector, "tolist"):
+            vector = vector.tolist()
+        out.append([float(value) for value in vector])
+    return out
+
+
+def load_warmup_vectors(
+    client: QdrantClient,
+    *,
+    collection_name: str = COLLECTION_NAME,
+    limit: int | None = None,
+) -> list[list[float]]:
+    """Load warm-up query vectors from npy, else from stored points.
+
+    Never calls Novita or any remote embedding API.
+    """
+    count = resolve_qdrant_warmup_n() if limit is None else limit
+    path = resolve_warmup_vectors_path()
+    if path.is_file():
+        try:
+            loaded = _vectors_from_npy(path, count)
+            if loaded:
+                return loaded
+        except Exception:  # noqa: BLE001 - fall back to stored points
+            logger.warning("Failed to load warmup vectors from %s", path, exc_info=True)
+    return _vectors_from_collection(
+        client, collection_name=collection_name, limit=count
+    )
+
+
+def warmup_qdrant(
+    client: QdrantClient,
+    *,
+    collection_name: str = COLLECTION_NAME,
+) -> dict[str, Any]:
+    """Run stored-vector searches so mmap'd payload pages enter page cache.
+
+    Returns ``warm=True`` when queries ran, or when the collection is empty
+    (nothing to cache). Does not call remote embedding APIs.
+    """
+    vectors = load_warmup_vectors(client, collection_name=collection_name)
+    if not vectors:
+        logger.info("Qdrant warmup skipped: no stored vectors")
+        return {"warm": True, "queries": 0, "reason": "empty"}
+    for vector in vectors:
+        search_similar(
+            client,
+            query_vector=vector,
+            limit=10,
+            collection_name=collection_name,
+        )
+    logger.info("Qdrant warmup completed queries=%s", len(vectors))
+    return {"warm": True, "queries": len(vectors)}
+

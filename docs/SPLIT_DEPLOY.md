@@ -172,6 +172,37 @@ Keep `scripts/rag-publish.py` + `scripts/rag-apply-release.sh` for disaster reco
 - Routine deltas: live push (above) or CLI JSONL (`--stage-qdrant`). Upserts must resend every named vector present on the point (omitted named vector ⇒ nulled).
 - Lock: second opener gets `RuntimeError` … already accessed…; lockfile `{qdrant_dir}/.lock`. Live push avoids a second opener by reusing the reader's client.
 
+**Optional Qdrant server (reader, mmap):** default remains `QDRANT_MODE=embedded` so a merge does not change behaviour. Set `QDRANT_MODE=server` to run `qdrant/qdrant:v1.20.0` on `127.0.0.1` inside the reader container (`deploy/qdrant-reader.yaml`, `deploy/reader-start.sh`). Vectors, HNSW, payload, and payload indexes are mmap'd (`on_disk` / `memory=cold`). Process keys verified against v1.20 `config.yaml`: `QDRANT__STORAGE__ON_DISK_PAYLOAD`, `QDRANT__STORAGE__PAYLOAD__MEMORY`, `QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS`, `QDRANT__STORAGE__OPTIMIZERS__MAX_SEGMENT_SIZE_KB`, `QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB`, `QDRANT__STORAGE__OPTIMIZERS__MAX_OPTIMIZATION_THREADS`, `QDRANT__STORAGE__HNSW_INDEX__ON_DISK`, `QDRANT__STORAGE__COLLECTION__VECTORS__ON_DISK`. There is **no** `QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD_KB` in 1.20; collection create sets `OptimizersConfigDiff.memmap_threshold=10000`.
+
+| Name | Default | Role |
+| --- | --- | --- |
+| `QDRANT_MODE` | `embedded` | Rollback: leave unset / `embedded`. Server: `server` |
+| `QDRANT_URL` | `http://127.0.0.1:6333` | Client URL in server mode |
+| `QDRANT_HNSW_EF` | `128` | Search `hnsw_ef` |
+| `QDRANT_QUANTIZATION` | `none` | Optional `int8` with `always_ram=false` |
+| `QDRANT_PREFER_GRPC` | `0` | Client gRPC off by default |
+| `RAG_STARTUP_BACKFILL` | `0` | Payload backfill at start |
+| `RAG_SCAN_BATCH` / `RAG_SCAN_MAX_POINTS` | `64` / `100000` | Capped full-collection scrolls |
+| `RAG_QDRANT_PREFETCH` / `RAG_QDRANT_PREFETCH_MAX_MB` | on in server / `512` | Page-cache prefetch cap |
+| `RAG_QDRANT_WARMUP` / `RAG_QDRANT_WARMUP_N` | on in server / `30` | Stored-vector warmup; `/health` `warm` |
+
+Migration (embedded SQLite or `points.jsonl` → server) is **dry-run by default**:
+
+```bash
+RAG_SKIP_DEFAULT_APP=1 python scripts/rag-qdrant-migrate.py \
+  --source /data/qdrant-migrate/src --target http://127.0.0.1:6333
+# write only with --apply; then --verify --compare-queries --queries warmup_vectors.npy
+```
+
+Synthetic 1x / 2x / 5x RSS vs latency (K7a):
+
+```bash
+RAG_SKIP_DEFAULT_APP=1 python scripts/rag-qdrant-synth.py \
+  --url http://127.0.0.1:6333 --base-count 256
+```
+
+Server mode **never** calls `delete_collection` on layout/marker mismatch (raises `QdrantSchemaMismatchError`). Rollback: set `QDRANT_MODE=embedded` (and keep `{RAG_DATA_ROOT}/qdrant`).
+
 CLI stop-apply sequence (DR only):
 
 1. On **ingester**, free the Qdrant lock (HTTP app must not hold `path=`). Then:  
@@ -237,7 +268,7 @@ Prefer that over `--force-baseline` JSONL for ~39 GB trees.
 | --- | --- |
 | Volume mount | `/data` |
 | Data path | `/data/rag` (`RAG_DATA_ROOT`) |
-| Must persist | `originals/`, `processed/`, `versions/`, `index.json`, `qdrant/`, `release.json`, optional caches |
+| Must persist | `originals/`, `processed/`, `versions/`, `index.json`, `qdrant/`, optional `qdrant-server/`, `release.json`, optional caches |
 | Smallest sensible disk | **≥ used size of current RAG tree + ~20%** (today that means planning **~50–60 GB** if the seed is ~39 GB). Do not provision a volume smaller than the seed. |
 | RAM | **4 GB** minimum for warm Novita reader in production |
 
@@ -275,7 +306,7 @@ Trails caption GETs use the public document routes on this reader.
 3. MCP on reader → read tools work; no write tools (or writes error clearly).
 4. Start ingester → `/health` `app_mode=ingester` → ingest one doc → live push (or CLI publish/apply) → reader search sees it → stop ingester → reader still healthy.
 5. With `RAG_SYNC_TOKEN` set on reader: `GET /sync/v1/watermark` with Bearer returns JSON (401 without/wrong token; **404** when token unset).
-6. `/health` includes `sync_enabled`, `sync_push_on_ingest`, `catalog_doc_count`, `qdrant_points`.
+6. `/health` includes `sync_enabled`, `sync_push_on_ingest`, `catalog_doc_count`, `qdrant_points`, `qdrant_backend`, `qdrant_ready`, `warm`.
 
 ---
 

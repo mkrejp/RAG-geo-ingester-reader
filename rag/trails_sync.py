@@ -650,27 +650,21 @@ def drain_trails_outbox(client: QdrantClient, outbox_path: Path) -> dict[str, in
 
 
 def _iter_all_link_payloads(client: QdrantClient) -> list[dict[str, Any]]:
-    """Scroll every locality_links payload."""
+    """Scroll locality_links payloads with ``RAG_SCAN_*`` caps."""
+    from rag.qdrant_scan import iter_scrolled_points
+
     if not client.collection_exists(LOCALITY_LINKS_COLLECTION):
         return []
     payloads: list[dict[str, Any]] = []
-    next_offset: Any = None
-    while True:
-        batch, next_offset = client.scroll(
-            collection_name=LOCALITY_LINKS_COLLECTION,
-            limit=100,
-            offset=next_offset,
-            with_payload=True,
-            with_vectors=False,
-        )
-        if not batch:
-            break
-        for point in batch:
-            payload = dict(point.payload or {})
-            payload.setdefault("link_id", str(point.id))
-            payloads.append(payload)
-        if next_offset is None:
-            break
+    for point in iter_scrolled_points(
+        client,
+        LOCALITY_LINKS_COLLECTION,
+        with_payload=True,
+        with_vectors=False,
+    ):
+        payload = dict(point.payload or {})
+        payload.setdefault("link_id", str(point.id))
+        payloads.append(payload)
     return payloads
 
 

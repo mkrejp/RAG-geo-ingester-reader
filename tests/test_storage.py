@@ -51,6 +51,8 @@ def test_write_and_read_processed_artifacts(rag_storage: RagStorage) -> None:
     catalog = rag_storage.list_documents()
     assert len(catalog) == 1
     assert catalog[0]["doc_id"] == doc_id
+    iterated = list(rag_storage.iter_documents())
+    assert iterated == catalog
 
 
 def test_meta_preserves_original_lat_lon_and_extra(rag_storage: RagStorage) -> None:

@@ -1,7 +1,10 @@
 # Slim reader image — no Tesseract; query embeddings via Novita by default.
+# Optional in-container Qdrant server (QDRANT_MODE=server) for mmap'd search data.
+FROM qdrant/qdrant:v1.20.0 AS qdrant-bin
 FROM python:3.11-slim-bookworm
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=qdrant-bin /qdrant/qdrant /usr/local/bin/qdrant
 
 WORKDIR /app
 
@@ -9,6 +12,8 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
+
+RUN qdrant --version
 
 # No fastembed / tesseract — reader defaults to Novita query embeddings.
 RUN uv pip install --system \
@@ -27,6 +32,9 @@ COPY main.py reader_main.py ingester_main.py ./
 COPY rag ./rag
 COPY static ./static
 COPY scripts ./scripts
+COPY deploy/reader-start.sh deploy/qdrant-reader.yaml ./deploy/
+
+RUN chmod +x /app/deploy/reader-start.sh
 
 EXPOSE 8080
 
@@ -34,5 +42,6 @@ ENV RAG_DATA_ROOT=/data/rag
 ENV APP_MODE=reader
 ENV EMBEDDING_PROVIDER_QUERY=novita
 ENV IMAGE_EMBEDDING_ENABLED=false
+ENV QDRANT_MODE=embedded
 
-CMD ["python", "reader_main.py"]
+CMD ["/app/deploy/reader-start.sh"]

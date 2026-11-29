@@ -145,7 +145,8 @@ Trust notes from code:
   Inbound tokens are `RAG_API_TOKEN` / `MCP_API_TOKEN` / `MCP_READ_TOKEN`, plus the Google client secret and `SESSION_SECRET`.
   Optional Trails Bearer is `TRAILS_API_TOKEN` (never logged).
   Health reports configured booleans and optional model IDs only.
-- Embedded Qdrant does **not** listen on a network port; it uses `{RAG_DATA_ROOT}/qdrant`.
+- Embedded Qdrant (`QDRANT_MODE=embedded`, default) does **not** listen on a network port; it uses `{RAG_DATA_ROOT}/qdrant`.
+- Server mode (`QDRANT_MODE=server`) binds Qdrant 1.20 on `127.0.0.1:6333` / `6334` inside the reader container (`deploy/qdrant-reader.yaml`). It is not published on the public HTTP port.
 - The process binds `0.0.0.0`, so it is reachable on every container/host interface.
 
 ## Inbound path

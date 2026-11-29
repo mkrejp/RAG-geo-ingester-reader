@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Apply an incremental release directory onto a reader RAG_DATA_ROOT.
-# Stop the reader process before running (Qdrant path lock). Optional --reboot.
-# Applies file blobs and, when present, qdrant/points.jsonl for doc-scoped sync.
+# Embedded Qdrant: stop the reader first (single-writer path lock).
+# Server mode (QDRANT_MODE=server): no filesystem lock, but stopping remains
+# the default safe path so queries never see a half-applied document.
+# Optional --reboot. Applies file blobs and, when present, qdrant/points.jsonl.
 set -euo pipefail
 
 RAG_ROOT="${RAG_DATA_ROOT:-/data/rag}"

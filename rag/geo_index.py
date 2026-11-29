@@ -32,6 +32,7 @@ from rag.geo_refined import (
 )
 from rag.ingest import stable_image_point_id, stable_point_id
 from rag.logging_setup import get_logger
+from rag.qdrant_scan import iter_scrolled_points
 from rag.storage import ImageMeta, RagStorage
 from rag.verification_meta import is_hidden_doc_status
 
@@ -253,26 +254,18 @@ def _scroll_doc_points(
         must.append(FieldCondition(key="image_id", match=MatchValue(value=image_id)))
     scroll_filter = Filter(must=must)
     points: list[Any] = []
-    next_offset: Any = None
-    while True:
-        batch, next_offset = qdrant.scroll(
-            collection_name=collection_name,
-            scroll_filter=scroll_filter,
-            limit=64,
-            offset=next_offset,
-            with_payload=True,
-            with_vectors=False,
-        )
-        if not batch:
-            break
-        for point in batch:
-            payload = point.payload or {}
-            source_type = str(payload.get("source_type") or "")
-            if source_types and source_type not in source_types:
-                continue
-            points.append(point)
-        if next_offset is None:
-            break
+    for point in iter_scrolled_points(
+        qdrant,
+        collection_name,
+        scroll_filter=scroll_filter,
+        with_payload=True,
+        with_vectors=False,
+    ):
+        payload = point.payload or {}
+        source_type = str(payload.get("source_type") or "")
+        if source_types and source_type not in source_types:
+            continue
+        points.append(point)
     return points
 
 
@@ -872,57 +865,49 @@ def list_geo_refinements(
     doc_fallback_cache: dict[str, Mapping[str, Any] | None] = {}
     scroll_filter = geo_refined_filter(doc_id=doc_n)
     if qdrant.collection_exists(collection_name):
-        next_offset: Any = None
-        while True:
-            batch, next_offset = qdrant.scroll(
-                collection_name=collection_name,
-                scroll_filter=scroll_filter,
-                limit=100,
-                offset=next_offset,
-                with_payload=True,
-                with_vectors=False,
+        for point in iter_scrolled_points(
+            qdrant,
+            collection_name,
+            scroll_filter=scroll_filter,
+            with_payload=True,
+            with_vectors=False,
+        ):
+            payload = dict(point.payload or {})
+            if not include_superseded and is_hidden_doc_status(
+                payload.get("doc_status")
+            ):
+                continue
+            if not matches_geo_filter(
+                payload,
+                precision=precision_n,
+                status=status_n,
+                confidence_level=level_n,
+                needs_refinement=needs_n,
+                verified=verified_n,
+            ):
+                continue
+            key = (
+                str(payload.get("doc_id") or ""),
+                str(payload.get("source_type") or ""),
+                str(point.id),
             )
-            if not batch:
-                break
-            for point in batch:
-                payload = dict(point.payload or {})
-                if not include_superseded and is_hidden_doc_status(
-                    payload.get("doc_status")
-                ):
-                    continue
-                if not matches_geo_filter(
+            if key in seen:
+                continue
+            seen.add(key)
+            point_doc = str(payload.get("doc_id") or "")
+            if point_doc and point_doc not in doc_fallback_cache:
+                doc_fallback_cache[point_doc] = document_geo_fallback(
+                    storage, point_doc
+                )
+            records.append(
+                _list_record_from_payload(
                     payload,
-                    precision=precision_n,
-                    status=status_n,
-                    confidence_level=level_n,
-                    needs_refinement=needs_n,
-                    verified=verified_n,
-                ):
-                    continue
-                key = (
-                    str(payload.get("doc_id") or ""),
-                    str(payload.get("source_type") or ""),
-                    str(point.id),
+                    point_id=str(point.id),
+                    fallback=_document_fallback_for_payload(
+                        payload, doc_fallback_cache.get(point_doc)
+                    ),
                 )
-                if key in seen:
-                    continue
-                seen.add(key)
-                point_doc = str(payload.get("doc_id") or "")
-                if point_doc and point_doc not in doc_fallback_cache:
-                    doc_fallback_cache[point_doc] = document_geo_fallback(
-                        storage, point_doc
-                    )
-                records.append(
-                    _list_record_from_payload(
-                        payload,
-                        point_id=str(point.id),
-                        fallback=_document_fallback_for_payload(
-                            payload, doc_fallback_cache.get(point_doc)
-                        ),
-                    )
-                )
-            if next_offset is None:
-                break
+            )
 
     catalog = storage.list_documents()
     for entry in catalog:

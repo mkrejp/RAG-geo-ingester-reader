@@ -9,6 +9,7 @@ import shutil
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Iterator
 from typing import Any, Mapping, cast
 
 _IMAGE_ID_RE = re.compile(r"^[a-f0-9]{16}$")
@@ -496,12 +497,21 @@ class RagStorage:
                     return meta
         return None
 
+    def iter_documents(self, since: str | None = None) -> Iterator[dict[str, Any]]:
+        """Yield catalog rows from ``index.json`` (parsed once, not Qdrant).
+
+        Catalog mutations stay uncapped. Qdrant full-collection scans use
+        ``RAG_SCAN_BATCH`` / ``RAG_SCAN_MAX_POINTS`` instead.
+        """
+        yield from self.list_documents(since=since)
+
     def list_documents(self, since: str | None = None) -> list[dict[str, Any]]:
         """Return the document catalog from ``index.json``.
 
         ``since`` is an optional ISO-8601 timestamp. When set, only entries
         whose ``uploaded_at`` is greater than or equal to ``since`` are
-        returned. Naive timestamps are treated as UTC.
+        returned. Naive timestamps are treated as UTC. The JSON catalog is
+        loaded once; it is not a Qdrant collection and is not scan-capped.
         """
         if not self.index_path.exists():
             return []
