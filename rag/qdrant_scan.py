@@ -13,6 +13,43 @@ from rag.qdrant_backend import resolve_scan_batch, resolve_scan_max_points
 
 logger = get_logger("rag.qdrant_scan")
 
+_scan_cap_hits: list[dict[str, Any]] = []
+
+
+def reset_scan_cap_hits() -> None:
+    """Clear recorded scan-cap events (tests and process start)."""
+    _scan_cap_hits.clear()
+
+
+def record_scan_cap_hit(
+    collection_name: str, *, cap: int, yielded: int
+) -> dict[str, Any]:
+    """Record that a full-collection scroll stopped at ``cap`` points."""
+    event = {
+        "collection": collection_name,
+        "cap": int(cap),
+        "yielded": int(yielded),
+    }
+    _scan_cap_hits.append(event)
+    return event
+
+
+def scan_cap_hit_stats() -> dict[str, Any]:
+    """Return process-wide scan truncation counters for ``/health``."""
+    collections = sorted(
+        {
+            str(event["collection"])
+            for event in _scan_cap_hits
+            if event.get("collection")
+        }
+    )
+    return {
+        "scan_capped": bool(_scan_cap_hits),
+        "scan_cap_hits": len(_scan_cap_hits),
+        "scan_cap_collections": collections,
+        "scan_max_points": resolve_scan_max_points(),
+    }
+
 
 def iter_scrolled_points(
     client: QdrantClient,
@@ -26,19 +63,24 @@ def iter_scrolled_points(
 ) -> Iterator[Any]:
     """Yield points from ``collection_name`` in batches, stopping at ``max_points``.
 
-    ``RAG_SCAN_BATCH`` and ``RAG_SCAN_MAX_POINTS`` supply the defaults. Logs a
-    warning when the cap is hit so callers can tell a truncated scan from EOF.
+    ``RAG_SCAN_BATCH`` and ``RAG_SCAN_MAX_POINTS`` supply the defaults. A cap of
+    ``0`` means unlimited (the embedded-mode default). Logs a warning and records
+    a process-wide hit when a positive cap truncates the scan, so callers can
+    tell a truncated geo/figure/trails rebuild from EOF.
     """
     if not client.collection_exists(collection_name):
         return
     batch = resolve_scan_batch() if batch_size is None else max(1, int(batch_size))
-    cap = resolve_scan_max_points() if max_points is None else max(0, int(max_points))
-    if cap <= 0:
-        return
+    if max_points is None:
+        cap = resolve_scan_max_points()
+    else:
+        cap = max(0, int(max_points))
     yielded = 0
     offset: Any = None
-    while yielded < cap:
-        take = min(batch, cap - yielded)
+    while True:
+        take = batch if cap <= 0 else min(batch, cap - yielded)
+        if take <= 0:
+            break
         points, offset = client.scroll(
             collection_name=collection_name,
             scroll_filter=scroll_filter,
@@ -52,12 +94,14 @@ def iter_scrolled_points(
         for point in points:
             yield point
             yielded += 1
-            if yielded >= cap:
+            if cap > 0 and yielded >= cap:
                 logger.warning(
-                    "RAG_SCAN_MAX_POINTS=%s reached for collection %s",
+                    "RAG_SCAN_MAX_POINTS=%s reached for collection %s; "
+                    "geo/figure/trails indexes may be incomplete",
                     cap,
                     collection_name,
                 )
+                record_scan_cap_hit(collection_name, cap=cap, yielded=yielded)
                 return
         if offset is None:
             break

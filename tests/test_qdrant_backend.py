@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -44,15 +47,30 @@ from rag.qdrant_backend import (
     resolve_qdrant_hnsw_ef,
     resolve_qdrant_quantization,
     resolve_qdrant_url,
+    resolve_scan_max_points,
     startup_backfill_enabled,
 )
 from rag.qdrant_migrate import migrate
-from rag.qdrant_scan import iter_scrolled_points
-from rag.qdrant_synth import parse_rss_anon_kb, run_scale_bench, unit_vector
+from rag.qdrant_scan import (
+    iter_scrolled_points,
+    record_scan_cap_hit,
+    reset_scan_cap_hits,
+    scan_cap_hit_stats,
+)
+from rag.qdrant_synth import (
+    SYNTH_COLLECTION,
+    SynthCollectionError,
+    parse_rss_anon_kb,
+    recall_at_k,
+    require_synth_collection,
+    run_scale_bench,
+    unit_vector,
+)
 from rag.vectorstore import TEXT_VECTOR_NAME, open_qdrant
 from tests.conftest import AUTH_HEADERS, patched_embeddings
 
 if TYPE_CHECKING:
+    from _pytest.logging import LogCaptureFixture
     from _pytest.monkeypatch import MonkeyPatch
 
 
@@ -65,6 +83,7 @@ def test_qdrant_env_defaults(monkeypatch: MonkeyPatch) -> None:
         "QDRANT_QUANTIZATION",
         "QDRANT_PREFER_GRPC",
         "RAG_STARTUP_BACKFILL",
+        "RAG_SCAN_MAX_POINTS",
     ):
         monkeypatch.delenv(name, raising=False)
     assert qdrant_mode() == "embedded"
@@ -75,6 +94,7 @@ def test_qdrant_env_defaults(monkeypatch: MonkeyPatch) -> None:
     assert startup_backfill_enabled() is False
     assert DEFAULT_SCAN_BATCH == 64
     assert DEFAULT_SCAN_MAX_POINTS == 100_000
+    assert resolve_scan_max_points() == 0
     assert "QDRANT__STORAGE__ON_DISK_PAYLOAD" in QDRANT_V20_STORAGE_ENV_KEYS
     assert "QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD_KB" not in (
         QDRANT_V20_STORAGE_ENV_KEYS
@@ -137,9 +157,10 @@ def test_open_qdrant_server_refuses_delete_on_mismatch(
 
 
 def test_iter_scrolled_points_honors_max_points(
-    tmp_path: Path, monkeypatch: MonkeyPatch
+    tmp_path: Path, monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
 ) -> None:
-    """Full-collection scroll stops at ``RAG_SCAN_MAX_POINTS``."""
+    """Full-collection scroll stops at ``RAG_SCAN_MAX_POINTS`` and records a hit."""
+    reset_scan_cap_hits()
     monkeypatch.setenv("RAG_SCAN_MAX_POINTS", "2")
     monkeypatch.setenv("RAG_SCAN_BATCH", "1")
     qdir = tmp_path / "qdrant"
@@ -157,10 +178,58 @@ def test_iter_scrolled_points_honors_max_points(
             ],
             wait=True,
         )
-        got = list(iter_scrolled_points(client, "scan_cap"))
+        with caplog.at_level("WARNING"):
+            got = list(iter_scrolled_points(client, "scan_cap"))
         assert len(got) == 2
+        assert "RAG_SCAN_MAX_POINTS=2" in caplog.text
+        assert "incomplete" in caplog.text
+        stats = scan_cap_hit_stats()
+        assert stats["scan_capped"] is True
+        assert stats["scan_cap_hits"] == 1
+        assert stats["scan_cap_collections"] == ["scan_cap"]
+        assert stats["scan_max_points"] == 2
     finally:
         client.close()
+        reset_scan_cap_hits()
+
+
+def test_iter_scrolled_points_embedded_default_is_unlimited(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Embedded mode with unset ``RAG_SCAN_MAX_POINTS`` yields every point."""
+    reset_scan_cap_hits()
+    monkeypatch.delenv("RAG_SCAN_MAX_POINTS", raising=False)
+    monkeypatch.delenv("QDRANT_MODE", raising=False)
+    qdir = tmp_path / "qdrant"
+    client = QdrantClient(path=str(qdir))
+    try:
+        client.create_collection(
+            collection_name="scan_all",
+            vectors_config=VectorParams(size=4, distance=Distance.COSINE),
+        )
+        client.upsert(
+            collection_name="scan_all",
+            points=[
+                PointStruct(id=i, vector=[0.1, 0.2, 0.3, 0.4], payload={"n": i})
+                for i in range(5)
+            ],
+            wait=True,
+        )
+        got = list(iter_scrolled_points(client, "scan_all"))
+        assert len(got) == 5
+        assert scan_cap_hit_stats()["scan_capped"] is False
+    finally:
+        client.close()
+        reset_scan_cap_hits()
+
+
+def test_resolve_scan_max_points_server_default(monkeypatch: MonkeyPatch) -> None:
+    """Server mode still defaults the scroll cap to 100000."""
+    monkeypatch.setenv("QDRANT_MODE", "server")
+    monkeypatch.delenv("RAG_SCAN_MAX_POINTS", raising=False)
+    assert resolve_scan_max_points() == DEFAULT_SCAN_MAX_POINTS
+    monkeypatch.setenv("RAG_SCAN_MAX_POINTS", "off")
+    assert resolve_scan_max_points() == 0
 
 
 def test_prefetch_qdrant_page_cache_respects_cap(
@@ -206,14 +275,49 @@ def test_migrate_default_is_dry_run(monkeypatch: MonkeyPatch, tmp_path: Path) ->
     assert inspect.signature(migrate).parameters["apply"].default is False
 
 
+def test_synth_rejects_knowledge_collection_before_writes() -> None:
+    """``--collection client_domain_knowledge`` must not create, upsert, or delete."""
+    client = MagicMock()
+    with pytest.raises(SynthCollectionError, match="rag_synth_"):
+        run_scale_bench(client, collection=COLLECTION_NAME, server=False)
+    client.collection_exists.assert_not_called()
+    client.create_collection.assert_not_called()
+    client.upsert.assert_not_called()
+    client.delete_collection.assert_not_called()
+    require_synth_collection(SYNTH_COLLECTION)
+    with pytest.raises(SynthCollectionError):
+        require_synth_collection("rag_synth")
+
+
+def test_synth_cli_rejects_knowledge_collection() -> None:
+    """``rag-qdrant-synth.py --collection`` must reject names without ``rag_synth_``."""
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(root / "scripts" / "rag-qdrant-synth.py"),
+            "--collection",
+            COLLECTION_NAME,
+        ],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "RAG_SKIP_DEFAULT_APP": "1"},
+    )
+    assert result.returncode == 2
+    assert "rag_synth_" in result.stderr
+    assert COLLECTION_NAME in result.stderr
+
+
 def test_embedded_synth_1x_2x_5x(tmp_path: Path) -> None:
-    """Embedded synth upserts 1x/2x/5x points and reports qdrant_ms."""
+    """Embedded synth upserts 1x/2x/5x points and reports latency plus recall."""
     client = QdrantClient(path=str(tmp_path / "synth"))
     try:
         result = run_scale_bench(
             client,
             base_count=4,
-            queries=1,
+            queries=4,
             keep=False,
             server=False,
         )
@@ -222,6 +326,9 @@ def test_embedded_synth_1x_2x_5x(tmp_path: Path) -> None:
         assert [row["points"] for row in rows] == [4, 8, 20]
         for row in rows:
             assert row["qdrant_ms"] >= 0.0
+            assert row["qdrant_ms_p50"] >= 0.0
+            assert row["qdrant_ms_p95"] >= row["qdrant_ms_p50"]
+            assert row["recall_at_10"] == 1.0
             assert int(row["python_rss_anon_kb"]) >= 0
         assert not client.collection_exists(result["collection"])
     finally:
@@ -234,6 +341,7 @@ def test_health_reports_backend_and_warm(
     fake_embed: Callable[[str], list[float]],
 ) -> None:
     """``GET /health`` includes qdrant backend and warm flags in embedded mode."""
+    reset_scan_cap_hits()
     with patched_embeddings(fake_embed):
         from rag.app import create_app
 
@@ -245,6 +353,9 @@ def test_health_reports_backend_and_warm(
     assert body["qdrant_backend"] == "embedded"
     assert body["qdrant_ready"] is True
     assert body["warm"] is True
+    assert body["scan_capped"] is False
+    assert body["scan_cap_hits"] == 0
+    assert body["scan_max_points"] == 0
 
 
 def test_health_503_when_warmup_required_and_cold(
@@ -268,11 +379,41 @@ def test_health_503_when_warmup_required_and_cold(
     assert body["warm"] is False
 
 
+def test_health_exposes_scan_cap_hit(
+    rag_root: Path,
+    accnt_root: Path,
+    fake_embed: Callable[[str], list[float]],
+) -> None:
+    """``/health`` reports truncated full-collection scrolls without going 503."""
+    reset_scan_cap_hits()
+    record_scan_cap_hit(COLLECTION_NAME, cap=2, yielded=2)
+    try:
+        with patched_embeddings(fake_embed):
+            from rag.app import create_app
+
+            app = create_app(str(rag_root), accnt_data_root=str(accnt_root))
+            with TestClient(app, headers=AUTH_HEADERS) as client:
+                response = client.get("/health")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["scan_capped"] is True
+        assert body["scan_cap_hits"] == 1
+        assert COLLECTION_NAME in body["scan_cap_collections"]
+    finally:
+        reset_scan_cap_hits()
+
+
 def test_parse_rss_anon_and_unit_vector() -> None:
-    """Synth helpers parse RssAnon and emit unit-length vectors."""
+    """Synth helpers parse RssAnon and emit non-degenerate unit vectors."""
     status = "Name:\tpython\nRssAnon:\t1234 kB\nVmRSS:\t9999 kB\n"
     assert parse_rss_anon_kb(status) == 1234
     vector = unit_vector(3, dim=8)
     assert len(vector) == 8
     norm = sum(value * value for value in vector) ** 0.5
     assert abs(norm - 1.0) < 1e-6
+    left = unit_vector(1, dim=64)
+    right = unit_vector(2, dim=64)
+    cosine = sum(a * b for a, b in zip(left, right, strict=True))
+    assert abs(cosine) < 0.5
+    assert recall_at_k(["a", "b", "c"], ["b", "c", "d"], k=3) == pytest.approx(2 / 3)
+    assert recall_at_k(["a", "b"], ["a", "b"], k=10) == 1.0

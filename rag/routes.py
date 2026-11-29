@@ -499,6 +499,7 @@ def health(request: Request) -> dict[str, object] | JSONResponse:
         )
         from rag.publish.diff import catalog_fingerprint
         from rag.qdrant_backend import qdrant_mode, qdrant_warmup_enabled
+        from rag.qdrant_scan import scan_cap_hit_stats
 
         catalog_count = len(catalog_fingerprint(storage))
         qdrant_points: dict[str, int | None] = {}
@@ -538,6 +539,7 @@ def health(request: Request) -> dict[str, object] | JSONResponse:
             "qdrant_backend": qdrant_backend,
             "qdrant_ready": qdrant_ready,
             "warm": qdrant_warm,
+            **scan_cap_hit_stats(),
             "sync_enabled": sync_api_enabled(),
             "sync_push_on_ingest": sync_push_on_ingest_enabled(),
             "chat_helper": helper_public_status(),

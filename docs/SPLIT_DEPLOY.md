@@ -199,7 +199,7 @@ There is **no** `QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD_KB` in 1.20; coll
 | `QDRANT_QUANTIZATION` | `none` | Optional `int8` with `always_ram=false` |
 | `QDRANT_PREFER_GRPC` | `0` | Client gRPC off by default |
 | `RAG_STARTUP_BACKFILL` | `0` | Payload backfill at start |
-| `RAG_SCAN_BATCH` / `RAG_SCAN_MAX_POINTS` | `64` / `100000` | Capped full-collection scrolls |
+| `RAG_SCAN_BATCH` / `RAG_SCAN_MAX_POINTS` | `64` / unlimited embedded, `100000` server | Scroll batch; `0`/`off` = unlimited. Cap hits warn and `/health` `scan_capped` |
 | `RAG_QDRANT_PREFETCH` / `RAG_QDRANT_PREFETCH_MAX_MB` | on in server / `512` | Page-cache prefetch cap |
 | `RAG_QDRANT_WARMUP` / `RAG_QDRANT_WARMUP_N` | on in server / `30` | Stored-vector warmup; `/health` `warm` |
 

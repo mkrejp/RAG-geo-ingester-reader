@@ -91,9 +91,13 @@ def test_live_synth_1x_2x_5x_reports_rss_and_qdrant_ms() -> None:
         assert [row["points"] for row in rows] == [8, 16, 40]
         for row in rows:
             assert row["qdrant_ms"] >= 0.0
+            assert row["qdrant_ms_p50"] >= 0.0
+            assert row["qdrant_ms_p95"] >= row["qdrant_ms_p50"]
+            assert row["recall_at_10"] >= 0.9
             assert row["python_rss_anon_kb"] >= 0
         table = format_report(result)
-        assert "qdrant_ms" in table
+        assert "qdrant_ms_p95" in table
+        assert "recall_at_10" in table
         assert "5x" in table
         assert not client.collection_exists(collection)
     finally:

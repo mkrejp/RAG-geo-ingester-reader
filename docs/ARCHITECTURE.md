@@ -223,7 +223,7 @@ From `rag/routes.py`, `rag/app.py`, `rag/google_oauth.py`, and `rag/admin_routes
 
 | Method | Path | Auth | Behavior |
 | --- | --- | --- | --- |
-| `GET` | `/health` | None | Liveness JSON: `status`, data root, embeddings, `app_mode`, `release_id`, `catalog_doc_count`, `qdrant_points`, `qdrant_backend`, `qdrant_ready`, `warm`, helper flags. **503** `degraded` when Qdrant is not ready or warmup is on and `warm` is false. No Novita/NVIDIA/OpenRouter calls or key material |
+| `GET` | `/health` | None | Liveness JSON: `status`, data root, embeddings, `app_mode`, `release_id`, `catalog_doc_count`, `qdrant_points`, `qdrant_backend`, `qdrant_ready`, `warm`, `scan_capped`, helper flags. **503** `degraded` when Qdrant is not ready or warmup is on and `warm` is false. No Novita/NVIDIA/OpenRouter calls or key material |
 | `GET` | `/node-info` | None | This instance (name, public URL, optional Railway service/region/environment), catalog of nodes with Czech roles (`ZÁPIS` / `ČTENÍ` / `STOP`). No secrets |
 | `POST` | `/upload` | Bearer MCP/RAG or Google | PDF, TXT, Markdown, JSON, or GeoJSON → persist + index |
 | `POST` | `/upload/init` | same as `/upload` | Start chunked session; returns `upload_id`, `chunk_size`, `chunk_count`, `expires_at` |
@@ -506,7 +506,8 @@ They are not the embedding path.
   `cast_obce` onto matching knowledge points. Optional `geo_refined` is written the same way (no
   collection recreate, no migration).
 - Full-collection Python scrolls use `rag.qdrant_scan.iter_scrolled_points` with `RAG_SCAN_BATCH`
-  (64) and `RAG_SCAN_MAX_POINTS` (100000).
+  (64). `RAG_SCAN_MAX_POINTS` is unlimited in embedded mode and 100000 in server mode. Hitting the
+  cap logs a WARNING and sets `/health` `scan_capped`.
 - Created in `open_qdrant()` if missing. Embedded: unnamed single-vector collections, or a marker /
   `embedding_backend.json` whose schema/dimensions do not match, are **deleted and recreated**
   (vectors in it are lost; files on disk are not). Server mode **raises** `QdrantSchemaMismatchError`
@@ -640,7 +641,7 @@ See the table in [README.md](../README.md#configuration) for every env var and d
 | `QDRANT_QUANTIZATION` | `none` | `none` or `int8` (`always_ram=false`) |
 | `QDRANT_PREFER_GRPC` | `0` | Client gRPC preference |
 | `RAG_STARTUP_BACKFILL` | `0` | Payload `set_payload` backfill at start |
-| `RAG_SCAN_BATCH` / `RAG_SCAN_MAX_POINTS` | `64` / `100000` | Capped Qdrant scrolls |
+| `RAG_SCAN_BATCH` / `RAG_SCAN_MAX_POINTS` | `64` / unlimited embedded, `100000` server | Scroll batch / optional cap (`0`/`off` = unlimited). Cap hits log WARNING and `/health` `scan_capped` |
 | `RAG_QDRANT_PREFETCH` / `RAG_QDRANT_PREFETCH_MAX_MB` | server on / `512` | Sequential mmap prefetch into page cache |
 | `RAG_QDRANT_WARMUP` / `RAG_QDRANT_WARMUP_N` | server on / `30` | Stored-vector search warmup; `/health` `warm` |
 | `ACCNT_DATA_ROOT` | `/data/accnt` | Accounting rollups |

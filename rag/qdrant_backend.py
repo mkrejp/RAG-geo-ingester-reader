@@ -243,8 +243,23 @@ def resolve_scan_batch() -> int:
 
 
 def resolve_scan_max_points() -> int:
-    """Return max points a full-collection scroll may load."""
-    return _positive_int_env("RAG_SCAN_MAX_POINTS", DEFAULT_SCAN_MAX_POINTS)
+    """Return max points a full-collection scroll may load.
+
+    ``0`` / ``off`` / ``unlimited`` means no cap. Default is unlimited in
+    embedded mode so geo/figure/trails rebuilds are not silently truncated,
+    and ``DEFAULT_SCAN_MAX_POINTS`` (100000) in server mode.
+    """
+    raw = _env_stripped("RAG_SCAN_MAX_POINTS")
+    if not raw:
+        return 0 if not qdrant_mode_is_server() else DEFAULT_SCAN_MAX_POINTS
+    lowered = raw.lower()
+    if lowered in _FALSY or lowered in {"off", "unlimited", "none"}:
+        return 0
+    try:
+        value = int(raw)
+    except ValueError:
+        return 0 if not qdrant_mode_is_server() else DEFAULT_SCAN_MAX_POINTS
+    return value if value >= 0 else 0
 
 
 def qdrant_prefetch_enabled() -> bool:

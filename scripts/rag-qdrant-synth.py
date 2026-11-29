@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate 1x / 2x / 5x synthetic Qdrant points and report RSS + qdrant_ms.
+"""Generate 1x / 2x / 5x synthetic Qdrant points and report RSS + latency.
 
 Test K7a: anonymous RSS should stay roughly flat while search latency is
 logged at each scale. Default target is ``QDRANT_URL`` (server). Pass
@@ -29,8 +29,11 @@ from rag.qdrant_synth import (  # noqa: E402
     DEFAULT_QUERIES,
     SCALE_FACTORS,
     SYNTH_COLLECTION,
+    SYNTH_COLLECTION_PREFIX,
+    SynthCollectionError,
     format_report,
     open_synth_client,
+    require_synth_collection,
     run_scale_bench,
 )
 
@@ -58,12 +61,12 @@ def main() -> int:
         "--queries",
         type=int,
         default=DEFAULT_QUERIES,
-        help="Search queries averaged into qdrant_ms at each scale",
+        help="Search queries for mean/p50/p95 qdrant_ms and recall@10",
     )
     parser.add_argument(
         "--collection",
         default=SYNTH_COLLECTION,
-        help="Scratch collection (never client_domain_knowledge)",
+        help=f"Scratch collection (must start with {SYNTH_COLLECTION_PREFIX})",
     )
     parser.add_argument(
         "--keep",
@@ -77,6 +80,11 @@ def main() -> int:
         help="Print JSON instead of the TSV table",
     )
     args = parser.parse_args()
+    try:
+        collection = require_synth_collection(str(args.collection))
+    except SynthCollectionError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     embedded = Path(args.embedded_dir) if args.embedded_dir else None
     url = args.url or resolve_qdrant_url() or DEFAULT_QDRANT_URL
     client = open_synth_client(url, embedded_dir=embedded)
@@ -85,11 +93,14 @@ def main() -> int:
             client,
             base_count=int(args.base_count),
             scales=SCALE_FACTORS,
-            collection=str(args.collection),
+            collection=collection,
             queries=int(args.queries),
             keep=bool(args.keep),
             server=embedded is None,
         )
+    except SynthCollectionError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     finally:
         client.close()
     if args.as_json:

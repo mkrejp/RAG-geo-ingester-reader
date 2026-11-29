@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import random
 import time
 import uuid
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any, Mapping, Sequence
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, PointStruct, SearchParams, VectorParams
 
+from rag.config import COLLECTION_NAME
 from rag.embeddings import TEXT_EMBEDDING_DIM
 from rag.logging_setup import get_logger
 from rag.qdrant_backend import (
@@ -29,7 +31,27 @@ SCALE_FACTORS: tuple[int, ...] = (1, 2, 5)
 DEFAULT_BASE_COUNT = 256
 DEFAULT_SEARCH_LIMIT = 10
 DEFAULT_QUERIES = 8
+SYNTH_COLLECTION_PREFIX = "rag_synth_"
 SYNTH_COLLECTION = "rag_synth_k7a"
+
+
+class SynthCollectionError(ValueError):
+    """Raised when a synth helper is pointed at a non-scratch collection."""
+
+
+def require_synth_collection(name: str) -> str:
+    """Return ``name`` if it starts with ``rag_synth_``; otherwise raise.
+
+    Must run before any create, upsert, search, or ``delete_collection`` so a
+    mistyped ``--collection client_domain_knowledge`` cannot wipe production.
+    """
+    stripped = str(name or "").strip()
+    if not stripped.startswith(SYNTH_COLLECTION_PREFIX):
+        raise SynthCollectionError(
+            f"synth collection must start with {SYNTH_COLLECTION_PREFIX!r}, "
+            f"got {name!r} (refusing write/delete of {COLLECTION_NAME})"
+        )
+    return stripped
 
 
 def parse_rss_anon_kb(status_text: str) -> int:
@@ -89,13 +111,50 @@ def qdrant_server_pid() -> int | None:
 
 
 def unit_vector(index: int, dim: int = TEXT_EMBEDDING_DIM) -> list[float]:
-    """Return a deterministic unit vector derived from ``index``."""
-    values = [math.sin((index + 1) * (offset + 1) * 0.017) for offset in range(dim)]
+    """Return a deterministic non-degenerate unit vector for ``index``.
+
+    Independent Gaussian coordinates (seeded by ``index``) avoid the near-tie
+    clusters of a shared sine lattice, which made HNSW recall@10 collapse.
+    """
+    rng = random.Random(int(index) * 1_000_003 + 17)
+    values = [rng.gauss(0.0, 1.0) for _ in range(dim)]
     norm = math.sqrt(sum(value * value for value in values))
     if norm <= 0.0:
         values[0] = 1.0
         return values
     return [value / norm for value in values]
+
+
+def percentile(values: Sequence[float], pct: float) -> float:
+    """Return a linear-interpolation percentile of ``values``."""
+    if not values:
+        return 0.0
+    ordered = sorted(float(value) for value in values)
+    if len(ordered) == 1:
+        return ordered[0]
+    rank = (pct / 100.0) * (len(ordered) - 1)
+    low = int(math.floor(rank))
+    high = int(math.ceil(rank))
+    if low == high:
+        return ordered[low]
+    weight = rank - low
+    return ordered[low] * (1.0 - weight) + ordered[high] * weight
+
+
+def recall_at_k(left: Sequence[str], right: Sequence[str], *, k: int) -> float:
+    """Return overlap of two top-k id lists over the size of ``left``'s top-k.
+
+    Using ``|intersection| / |exact top-k|`` stays 1.0 when the collection has
+    fewer than ``k`` points but both searches return the same ids. A fixed
+    denominator of ``k`` would report 0.4 at 4 points even for identical lists.
+    """
+    if k <= 0:
+        return 0.0
+    left_ids = [str(item) for item in list(left)[:k]]
+    right_ids = [str(item) for item in list(right)[:k]]
+    if not left_ids:
+        return 0.0
+    return len(set(left_ids) & set(right_ids)) / float(len(left_ids))
 
 
 def _point_id(index: int) -> str:
@@ -117,6 +176,7 @@ def ensure_synth_collection(
     server: bool = True,
 ) -> None:
     """Create the synthetic collection if it is missing (never recreates)."""
+    collection = require_synth_collection(collection)
     if client.collection_exists(collection):
         return
     if server:
@@ -143,6 +203,7 @@ def upsert_synth_points(
     batch_size: int = 64,
 ) -> int:
     """Insert ``count`` synthetic points starting at ``start``. Returns inserted."""
+    collection = require_synth_collection(collection)
     if count <= 0:
         return 0
     written = 0
@@ -165,6 +226,79 @@ def upsert_synth_points(
     return written
 
 
+def _query_ids(
+    client: QdrantClient,
+    collection: str,
+    vector: Sequence[float],
+    *,
+    limit: int,
+    exact: bool,
+    hnsw_ef: int,
+) -> tuple[list[str], float]:
+    """Return top-id list and elapsed milliseconds for one query."""
+    params = SearchParams(exact=True) if exact else SearchParams(hnsw_ef=hnsw_ef)
+    started = time.perf_counter()
+    response = client.query_points(
+        collection_name=collection,
+        query=list(vector),
+        using=TEXT_VECTOR_NAME,
+        limit=limit,
+        with_payload=False,
+        search_params=params,
+    )
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    return [str(point.id) for point in response.points], elapsed_ms
+
+
+def measure_search(
+    client: QdrantClient,
+    *,
+    collection: str = SYNTH_COLLECTION,
+    queries: int = DEFAULT_QUERIES,
+    limit: int = DEFAULT_SEARCH_LIMIT,
+    hnsw_ef: int | None = None,
+) -> dict[str, float]:
+    """Return HNSW latency (mean/p50/p95) and recall@10 versus exact search."""
+    collection = require_synth_collection(collection)
+    if queries <= 0:
+        return {
+            "qdrant_ms": 0.0,
+            "qdrant_ms_p50": 0.0,
+            "qdrant_ms_p95": 0.0,
+            "recall_at_10": 0.0,
+        }
+    ef = resolve_qdrant_hnsw_ef() if hnsw_ef is None else hnsw_ef
+    latencies: list[float] = []
+    recalls: list[float] = []
+    # Offset query seeds from stored-point indices so queries are independent.
+    for index in range(queries):
+        vector = unit_vector(10_000 + index)
+        exact_ids, _ = _query_ids(
+            client,
+            collection,
+            vector,
+            limit=limit,
+            exact=True,
+            hnsw_ef=ef,
+        )
+        hnsw_ids, hnsw_ms = _query_ids(
+            client,
+            collection,
+            vector,
+            limit=limit,
+            exact=False,
+            hnsw_ef=ef,
+        )
+        latencies.append(hnsw_ms)
+        recalls.append(recall_at_k(exact_ids, hnsw_ids, k=limit))
+    return {
+        "qdrant_ms": round(sum(latencies) / float(len(latencies)), 3),
+        "qdrant_ms_p50": round(percentile(latencies, 50), 3),
+        "qdrant_ms_p95": round(percentile(latencies, 95), 3),
+        "recall_at_10": round(sum(recalls) / float(len(recalls)), 4),
+    }
+
+
 def measure_search_ms(
     client: QdrantClient,
     *,
@@ -173,24 +307,16 @@ def measure_search_ms(
     limit: int = DEFAULT_SEARCH_LIMIT,
     hnsw_ef: int | None = None,
 ) -> float:
-    """Return mean ``query_points`` latency in milliseconds over ``queries``."""
-    if queries <= 0:
-        return 0.0
-    ef = resolve_qdrant_hnsw_ef() if hnsw_ef is None else hnsw_ef
-    params = SearchParams(hnsw_ef=ef)
-    total_ms = 0.0
-    for index in range(queries):
-        started = time.perf_counter()
-        client.query_points(
-            collection_name=collection,
-            query=unit_vector(index),
-            using=TEXT_VECTOR_NAME,
+    """Return mean HNSW ``query_points`` latency in milliseconds."""
+    return float(
+        measure_search(
+            client,
+            collection=collection,
+            queries=queries,
             limit=limit,
-            with_payload=False,
-            search_params=params,
-        )
-        total_ms += (time.perf_counter() - started) * 1000.0
-    return total_ms / float(queries)
+            hnsw_ef=hnsw_ef,
+        )["qdrant_ms"]
+    )
 
 
 def snapshot_rss() -> dict[str, int | None]:
@@ -217,10 +343,12 @@ def run_scale_bench(
 ) -> dict[str, Any]:
     """Grow the synth collection to 1x / 2x / 5x ``base_count`` and measure.
 
-    Reports anonymous RSS and mean ``qdrant_ms`` at each scale. Deletes the
-    synth collection afterwards unless ``keep`` is true. Never touches
-    ``client_domain_knowledge``.
+    Reports anonymous RSS, HNSW mean/p50/p95 ``qdrant_ms``, and recall@10
+    versus exact search at each scale. Deletes the synth collection afterwards
+    unless ``keep`` is true. Refuses any name that does not start with
+    ``rag_synth_`` before create, upsert, or delete.
     """
+    collection = require_synth_collection(collection)
     target_base = max(1, int(base_count))
     ensure_synth_collection(client, collection=collection, server=server)
     existing = _count_points(client, collection)
@@ -234,25 +362,29 @@ def run_scale_bench(
                     client, start=existing, count=missing, collection=collection
                 )
                 existing = want
-            qdrant_ms = measure_search_ms(
-                client, collection=collection, queries=queries
-            )
+            search = measure_search(client, collection=collection, queries=queries)
             rss = snapshot_rss()
             row: dict[str, Any] = {
                 "scale": int(factor),
                 "points": existing,
-                "qdrant_ms": round(qdrant_ms, 3),
+                "qdrant_ms": search["qdrant_ms"],
+                "qdrant_ms_p50": search["qdrant_ms_p50"],
+                "qdrant_ms_p95": search["qdrant_ms_p95"],
+                "recall_at_10": search["recall_at_10"],
                 "python_rss_anon_kb": rss["python_rss_anon_kb"],
                 "qdrant_pid": rss["qdrant_pid"],
                 "qdrant_rss_anon_kb": rss["qdrant_rss_anon_kb"],
             }
             rows.append(row)
             logger.info(
-                "synth scale=%sx points=%s qdrant_ms=%.3f python_rss_anon_kb=%s "
-                "qdrant_rss_anon_kb=%s",
+                "synth scale=%sx points=%s qdrant_ms=%.3f p50=%.3f p95=%.3f "
+                "recall@10=%.4f python_rss_anon_kb=%s qdrant_rss_anon_kb=%s",
                 factor,
                 existing,
-                qdrant_ms,
+                search["qdrant_ms"],
+                search["qdrant_ms_p50"],
+                search["qdrant_ms_p95"],
+                search["recall_at_10"],
                 rss["python_rss_anon_kb"],
                 rss["qdrant_rss_anon_kb"],
             )
@@ -281,9 +413,10 @@ def open_synth_client(
 
 
 def format_report(result: Mapping[str, Any]) -> str:
-    """Return a one-block text table of scale / points / RSS / qdrant_ms."""
+    """Return a TSV of scale / points / latency percentiles / recall / RSS."""
     lines = [
-        "scale\tpoints\tqdrant_ms\tpython_rss_anon_kb\tqdrant_rss_anon_kb",
+        "scale\tpoints\tqdrant_ms\tqdrant_ms_p50\tqdrant_ms_p95\t"
+        "recall_at_10\tpython_rss_anon_kb\tqdrant_rss_anon_kb",
     ]
     for row in result.get("rows") or []:
         if not isinstance(row, Mapping):
@@ -294,6 +427,9 @@ def format_report(result: Mapping[str, Any]) -> str:
                     f"{row.get('scale')}x",
                     str(row.get("points")),
                     str(row.get("qdrant_ms")),
+                    str(row.get("qdrant_ms_p50")),
+                    str(row.get("qdrant_ms_p95")),
+                    str(row.get("recall_at_10")),
                     str(row.get("python_rss_anon_kb")),
                     str(row.get("qdrant_rss_anon_kb")),
                 ]
