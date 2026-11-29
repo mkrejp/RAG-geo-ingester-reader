@@ -36,6 +36,7 @@ from rag.qdrant_backend import (
     DEFAULT_SCAN_BATCH,
     DEFAULT_SCAN_MAX_POINTS,
     DEFAULT_SEGMENT_NUMBER,
+    DEFAULT_UPSERT_BATCH,
     QDRANT_V20_STORAGE_ENV_KEYS,
     QdrantSchemaMismatchError,
     is_placeholder_image_vector,
@@ -46,9 +47,11 @@ from rag.qdrant_backend import (
     qdrant_prefer_grpc,
     resolve_qdrant_hnsw_ef,
     resolve_qdrant_quantization,
+    resolve_qdrant_upsert_batch,
     resolve_qdrant_url,
     resolve_scan_max_points,
     startup_backfill_enabled,
+    upsert_points_batched,
 )
 from rag.qdrant_migrate import migrate
 from rag.qdrant_scan import (
@@ -84,6 +87,7 @@ def test_qdrant_env_defaults(monkeypatch: MonkeyPatch) -> None:
         "QDRANT_PREFER_GRPC",
         "RAG_STARTUP_BACKFILL",
         "RAG_SCAN_MAX_POINTS",
+        "RAG_QDRANT_UPSERT_BATCH",
     ):
         monkeypatch.delenv(name, raising=False)
     assert qdrant_mode() == "embedded"
@@ -94,10 +98,42 @@ def test_qdrant_env_defaults(monkeypatch: MonkeyPatch) -> None:
     assert startup_backfill_enabled() is False
     assert DEFAULT_SCAN_BATCH == 64
     assert DEFAULT_SCAN_MAX_POINTS == 100_000
+    assert DEFAULT_UPSERT_BATCH == 128
+    assert resolve_qdrant_upsert_batch() == 128
     assert resolve_scan_max_points() == 0
     assert "QDRANT__STORAGE__ON_DISK_PAYLOAD" in QDRANT_V20_STORAGE_ENV_KEYS
+    assert "QDRANT__STORAGE__WAL__WAL_CAPACITY_MB" in QDRANT_V20_STORAGE_ENV_KEYS
+    assert (
+        "QDRANT__STORAGE__OPTIMIZERS__FLUSH_INTERVAL_SEC" in QDRANT_V20_STORAGE_ENV_KEYS
+    )
+    assert "QDRANT__SERVICE__MAX_REQUEST_SIZE_MB" in QDRANT_V20_STORAGE_ENV_KEYS
     assert "QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD_KB" not in (
         QDRANT_V20_STORAGE_ENV_KEYS
+    )
+
+
+def test_startup_backfill_ignored_in_server_mode(monkeypatch: MonkeyPatch) -> None:
+    """Server mode never runs start-up payload backfill, even if env is 1."""
+    monkeypatch.setenv("QDRANT_MODE", "server")
+    monkeypatch.setenv("RAG_STARTUP_BACKFILL", "1")
+    assert startup_backfill_enabled() is False
+
+
+def test_upsert_points_batched_honours_wait_and_batch_size(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Write helper splits points and always passes wait=True."""
+    monkeypatch.setenv("RAG_QDRANT_UPSERT_BATCH", "2")
+    client = MagicMock()
+    points = [object(), object(), object(), object(), object()]
+    written = upsert_points_batched(client, collection_name="c", points=points)
+    assert written == 5
+    assert client.upsert.call_count == 3
+    sizes = [len(call.kwargs["points"]) for call in client.upsert.call_args_list]
+    assert sizes == [2, 2, 1]
+    assert all(call.kwargs["wait"] is True for call in client.upsert.call_args_list)
+    assert all(
+        call.kwargs["collection_name"] == "c" for call in client.upsert.call_args_list
     )
 
 
@@ -364,6 +400,7 @@ def test_health_reports_backend_and_warm(
     assert body["qdrant_backend"] == "embedded"
     assert body["qdrant_ready"] is True
     assert body["warm"] is True
+    assert body["ingest_busy"] is False
     assert body["scan_capped"] is False
     assert body["scan_cap_hits"] == 0
     assert body["scan_max_points"] == 0

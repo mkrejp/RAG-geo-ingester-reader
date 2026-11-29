@@ -390,10 +390,53 @@ def test_backfill_chunk_payload_fields_is_payload_only(tmp_path: Path) -> None:
         assert payload["chunk_sha256"] == chunk_text_sha256(text)
         assert payload["sha256"] == "doc-hash"
         assert after[0].vector == before[0].vector
+        dry = backfill_chunk_payload_fields(client, dry_run=True)
+        assert dry["updated"] == 0
+        assert dry["dry_run"] == 1
         second = backfill_chunk_payload_fields(client)
         assert second["updated"] == 0
+        assert second["dry_run"] == 0
         count = client.count("client_domain_knowledge")
         assert count.count == 1
+    finally:
+        client.close()
+
+
+def test_backfill_dry_run_does_not_write(tmp_path: Path) -> None:
+    """Dry-run counts patches but leaves payloads unchanged."""
+    qdrant_dir = tmp_path / "qdrant"
+    client = open_qdrant(qdrant_dir)
+    try:
+        point_id = "22222222-2222-4222-8222-222222222222"
+        client.upsert(
+            collection_name="client_domain_knowledge",
+            points=[
+                PointStruct(
+                    id=point_id,
+                    vector=build_named_vector(text_vector=[0.5] * EMBEDDING_DIM),
+                    payload={
+                        "doc_id": "dry-doc",
+                        "text": "needs hash",
+                        "source_type": "pdf_chunk",
+                    },
+                )
+            ],
+            wait=True,
+        )
+        result = backfill_chunk_payload_fields(client, dry_run=True)
+        assert result["scanned"] == 1
+        assert result["updated"] == 1
+        assert result["dry_run"] == 1
+        payload = (
+            client.retrieve(
+                collection_name="client_domain_knowledge",
+                ids=[point_id],
+                with_payload=True,
+            )[0].payload
+            or {}
+        )
+        assert "chunk_sha256" not in payload
+        assert "localities" not in payload
     finally:
         client.close()
 
