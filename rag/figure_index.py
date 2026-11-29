@@ -21,6 +21,7 @@ from rag.payloads import (
 )
 from rag.pdf_figures import BuiltFigure, iterate_figure_records
 from rag.provenance_meta import inherit_provenance_for_extracted
+from rag.qdrant_scan import iter_scrolled_points
 from rag.storage import RagStorage
 from rag.vectorstore import (
     build_named_vector,
@@ -77,25 +78,17 @@ def _load_existing_figure_payloads(
     """Scroll existing pdf_figure payloads for ``doc_id`` keyed by figure_id."""
     result: dict[str, dict[str, Any]] = {}
     scroll_filter = _figure_filter(doc_id=doc_id)
-    next_offset: Any = None
-    while True:
-        batch, next_offset = client.scroll(
-            collection_name=collection_name,
-            scroll_filter=scroll_filter,
-            limit=64,
-            offset=next_offset,
-            with_payload=True,
-            with_vectors=False,
-        )
-        if not batch:
-            break
-        for point in batch:
-            payload = dict(point.payload or {})
-            figure_id = str(payload.get("figure_id") or "")
-            if figure_id:
-                result[figure_id] = payload
-        if next_offset is None:
-            break
+    for point in iter_scrolled_points(
+        client,
+        collection_name,
+        scroll_filter=scroll_filter,
+        with_payload=True,
+        with_vectors=False,
+    ):
+        payload = dict(point.payload or {})
+        figure_id = str(payload.get("figure_id") or "")
+        if figure_id:
+            result[figure_id] = payload
     return result
 
 
@@ -492,25 +485,17 @@ def image_record_stats(
     scroll_filter = _figure_filter(doc_id=doc_id)
     by_status: dict[str, int] = {}
     total = 0
-    next_offset: Any = None
-    while True:
-        batch, next_offset = qdrant.scroll(
-            collection_name=collection_name,
-            scroll_filter=scroll_filter,
-            limit=100,
-            offset=next_offset,
-            with_payload=True,
-            with_vectors=False,
-        )
-        if not batch:
-            break
-        for point in batch:
-            payload = point.payload or {}
-            status = str(payload.get("verification_status") or "unverified")
-            by_status[status] = by_status.get(status, 0) + 1
-            total += 1
-        if next_offset is None:
-            break
+    for point in iter_scrolled_points(
+        qdrant,
+        collection_name,
+        scroll_filter=scroll_filter,
+        with_payload=True,
+        with_vectors=False,
+    ):
+        payload = point.payload or {}
+        status = str(payload.get("verification_status") or "unverified")
+        by_status[status] = by_status.get(status, 0) + 1
+        total += 1
     return {"doc_id": doc_id, "total": total, "by_status": by_status}
 
 

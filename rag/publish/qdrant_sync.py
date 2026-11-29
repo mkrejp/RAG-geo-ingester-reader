@@ -17,22 +17,24 @@ from typing import Any
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
-    Distance,
     FieldCondition,
     Filter,
     FilterSelector,
     MatchValue,
     PointStruct,
-    VectorParams,
 )
 
 from rag.config import COLLECTION_NAME, LOCALITY_LINKS_COLLECTION
-from rag.embeddings import TEXT_EMBEDDING_DIM
-from rag.image_embed import IMAGE_EMBEDDING_DIM
 from rag.logging_setup import get_logger
+from rag.qdrant_backend import (
+    knowledge_collection_kwargs,
+    make_qdrant_client,
+    normalize_named_vectors,
+    qdrant_mode_is_server,
+    resolve_qdrant_server_dir,
+)
+from rag.qdrant_scan import iter_scrolled_points
 from rag.vectorstore import (
-    IMAGE_VECTOR_NAME,
-    TEXT_VECTOR_NAME,
     _iter_locality_link_points,
     _locality_point_vector,
     ensure_locality_links_collection,
@@ -55,26 +57,22 @@ def doc_id_filter(doc_id: str) -> Filter:
 
 
 def open_qdrant_for_sync(qdrant_dir: Path | str) -> QdrantClient:
-    """Open embedded Qdrant for publish/apply without deleting existing data.
+    """Open Qdrant for publish/apply without deleting existing data.
 
     Creates missing collections with the expected named-vector schema. Does
     **not** recreate collections on marker mismatch (unlike ``open_qdrant``).
-    Caller must ensure the writer/reader process is stopped (single-writer lock).
+    Embedded callers must stop the writer/reader (single-writer lock). Server
+    mode reuses the HTTP client and does not take a filesystem lock.
     """
-    path = Path(qdrant_dir)
-    path.mkdir(parents=True, exist_ok=True)
-    client = QdrantClient(path=str(path))
+    if qdrant_mode_is_server():
+        resolve_qdrant_server_dir().mkdir(parents=True, exist_ok=True)
+    else:
+        Path(qdrant_dir).mkdir(parents=True, exist_ok=True)
+    client = make_qdrant_client(qdrant_dir)
     if not client.collection_exists(COLLECTION_NAME):
         client.create_collection(
             collection_name=COLLECTION_NAME,
-            vectors_config={
-                TEXT_VECTOR_NAME: VectorParams(
-                    size=TEXT_EMBEDDING_DIM, distance=Distance.COSINE
-                ),
-                IMAGE_VECTOR_NAME: VectorParams(
-                    size=IMAGE_EMBEDDING_DIM, distance=Distance.COSINE
-                ),
-            },
+            **knowledge_collection_kwargs(),
         )
     ensure_payload_indexes(client, collection_name=COLLECTION_NAME)
     ensure_locality_links_collection(client)
@@ -88,25 +86,17 @@ def scroll_points_for_doc(
     doc_id: str,
     with_vectors: bool = True,
 ) -> list[Any]:
-    """Scroll every point in ``collection_name`` with payload ``doc_id``."""
-    if not client.collection_exists(collection_name):
-        return []
-    points: list[Any] = []
-    offset: Any = None
-    selector = doc_id_filter(doc_id)
-    while True:
-        batch, offset = client.scroll(
-            collection_name=collection_name,
-            scroll_filter=selector,
-            limit=_SCROLL_LIMIT,
-            offset=offset,
+    """Scroll points in ``collection_name`` with payload ``doc_id``."""
+    return list(
+        iter_scrolled_points(
+            client,
+            collection_name,
+            scroll_filter=doc_id_filter(doc_id),
             with_payload=True,
             with_vectors=with_vectors,
+            batch_size=_SCROLL_LIMIT,
         )
-        points.extend(batch)
-        if offset is None:
-            break
-    return points
+    )
 
 
 def _coerce_vector(raw: Any) -> Any:
@@ -222,20 +212,24 @@ def write_points_jsonl(path: Path | str, records: Iterable[Mapping[str, Any]]) -
     return count
 
 
-def read_points_jsonl(path: Path | str) -> list[dict[str, Any]]:
-    """Load point records from a JSONL file."""
+def iter_points_jsonl(path: Path | str) -> Iterable[dict[str, Any]]:
+    """Yield point records from a JSONL file one line at a time."""
     target = Path(path)
     if not target.is_file():
-        return []
-    records: list[dict[str, Any]] = []
-    for line in target.read_text(encoding="utf-8").splitlines():
-        text = line.strip()
-        if not text:
-            continue
-        payload = json.loads(text)
-        if isinstance(payload, dict):
-            records.append(payload)
-    return records
+        return
+    with target.open(encoding="utf-8") as handle:
+        for line in handle:
+            text = line.strip()
+            if not text:
+                continue
+            payload = json.loads(text)
+            if isinstance(payload, dict):
+                yield payload
+
+
+def read_points_jsonl(path: Path | str) -> list[dict[str, Any]]:
+    """Load point records from a JSONL file."""
+    return list(iter_points_jsonl(path))
 
 
 def delete_points_for_docs(
@@ -288,29 +282,12 @@ def _coerce_point_id(raw: Any) -> int | str | uuid.UUID:
 
 
 def _knowledge_vector_from_record(raw: Any) -> Mapping[str, Any]:
-    """Preserve the full named-vector map from export (omit ⇒ null on upsert)."""
-    if not isinstance(raw, Mapping) or not raw:
-        raise ValueError(
-            "knowledge point export missing named vectors; "
-            "re-export with scroll with_vectors=True"
-        )
-    out: dict[str, Any] = {}
-    for key, value in raw.items():
-        name = str(key)
-        if value is None:
-            # Explicit null keeps the "present but empty" case distinct from omit.
-            out[name] = None
-            continue
-        if name not in {TEXT_VECTOR_NAME, IMAGE_VECTOR_NAME}:
-            out[name] = value
-            continue
-        if hasattr(value, "tolist"):
-            out[name] = [float(x) for x in value.tolist()]
-        else:
-            out[name] = [float(x) for x in value]
-    if TEXT_VECTOR_NAME not in out and IMAGE_VECTOR_NAME not in out:
-        raise ValueError("knowledge point has neither text_vector nor image_vector")
-    return out
+    """Preserve the named-vector map from export (omit ⇒ null on upsert).
+
+    Server mode drops the embedded-local dummy ``ones(512)`` image vector so
+    points without a real CLIP embedding do not allocate one.
+    """
+    return normalize_named_vectors(raw if isinstance(raw, Mapping) else None)
 
 
 def _point_struct_from_record(

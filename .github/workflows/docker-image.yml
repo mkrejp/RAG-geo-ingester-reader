@@ -49,3 +49,19 @@ jobs:
           push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  build-reader:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build reader image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.reader
+          push: false
+          tags: rag-reader:ci

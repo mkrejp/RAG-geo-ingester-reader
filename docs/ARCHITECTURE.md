@@ -9,7 +9,7 @@ The service is a single-process **FastAPI + FastMCP** application per container.
 - Accepts PDF, TXT, Markdown, and JSON/GeoJSON over HTTP (FastAPI), including multipart upload, chunked upload with server-side reassembly, remote GeoJSON by URL via bearer-authenticated `POST /ingest-json`, and optional plain-text ingest over MCP.
 - Persists originals, processed fulltext/chunks/images, content-version snapshots, and chunked-upload staging under a data root (default `/data/rag`).
 - Embeds ingest text with Novita `baai/bge-m3` or local FastEmbed `BAAI/bge-m3` (`EMBEDDING_PROVIDER_INGEST`), and embeds search queries via `EMBEDDING_PROVIDER_QUERY` (`novita` or `fastembed`; reader mode defaults query to Novita when unset).
-- Indexes named vectors in an embedded Qdrant collection (`text_vector` 1024, `image_vector` 512).
+- Indexes named vectors in Qdrant (`text_vector` 1024, `image_vector` 512). Default is embedded `QdrantClient(path=…)`. Optional reader `QDRANT_MODE=server` talks to a localhost Qdrant 1.20 process with mmap'd vectors, HNSW, payload, and payload indexes.
 - Exposes catalog/text HTTP APIs, a Google-authenticated console, Streamable HTTP MCP tools (including similarity search), and per-day accounting under `/data/accnt`.
 
 **Sources of truth:** `main.py`, `reader_main.py`, `ingester_main.py`, `Dockerfile`,
@@ -25,7 +25,7 @@ The service is a single-process **FastAPI + FastMCP** application per container.
 Human/agent coordination (who may ingest in production vs `APP_MODE` in code): [AI_AGENTS.md](./AI_AGENTS.md).
 `pyproject.toml` lists runtime dependencies (including `fastembed`, `pymupdf`, `pillow`, `pytesseract`).
 There is no `requirements.txt`, lockfile, or `railway.toml`. Example VPS layout: `deploy/vps/docker-compose.yml`.
-CI lives under `.github/workflows/` (Super Linter, pytest on Python 3.11, and Docker image build).
+CI lives under `.github/workflows/` (Super Linter, pytest on Python 3.11 with Qdrant 1.20, Docker image build including `Dockerfile.reader`).
 
 Statements below are taken from those files unless labeled **Assumption**.
 
@@ -153,7 +153,7 @@ static/                 # RAG console
 | CLIP `embed_image_paths` / `embed_image_query` | `rag/image_embed.py` | Optional `image_vector` (512-dim) when `IMAGE_EMBEDDING_ENABLED=true`. |
 | `RagStorage` | `rag/storage.py` | Filesystem catalog under `RAG_DATA_ROOT` (originals, processed, versions, Qdrant path). |
 | `ChunkedUploadStore` | `rag/chunked_upload.py` | Staging under `{RAG_DATA_ROOT}/uploads`. |
-| Embedded Qdrant | `rag/vectorstore.py` | `QdrantClient(path=storage.qdrant_dir)`, collection `client_domain_knowledge`, cosine, named vectors `text_vector` (1024) and `image_vector` (512). |
+| Qdrant | `rag/vectorstore.py`, `rag/qdrant_backend.py` | Default embedded `QdrantClient(path=storage.qdrant_dir)`. `QDRANT_MODE=server` uses `QDRANT_URL` (default `http://127.0.0.1:6333`). Collection `client_domain_knowledge`, cosine, named vectors `text_vector` (1024) and `image_vector` (512). Server mmap: vectors/HNSW/payload/indexes `on_disk` + `memory=cold`. |
 | Uvicorn | `main.py` `__main__` and Docker `CMD` | `host=HOST` (`0.0.0.0`), `port=PORT` (`os.getenv("PORT", "8080")`), `proxy_headers=True`, `timeout_graceful_shutdown=15`. |
 | Tests | `tests/` | pytest; `RAG_SKIP_DEFAULT_APP=1` so `main.py` does not lock the production Qdrant path. |
 | Container images | `Dockerfile`, `Dockerfile.reader`, `Dockerfile.ingester` | Monolith: Tesseract + FastEmbed. Reader: no Tesseract/FastEmbed, `APP_MODE=reader`, default Novita query. Ingester: Tesseract + FastEmbed, `APP_MODE=ingester`. All `EXPOSE 8080`, `ENV RAG_DATA_ROOT=/data/rag`. No `VOLUME` instruction. |
@@ -176,7 +176,7 @@ flowchart TB
     embed["rag.embeddings"]
     clip["rag.image_embed"]
     storage["rag.storage.RagStorage"]
-    qdrant["QdrantClient(path=.../qdrant)"]
+    qdrant["QdrantClient path= or url="]
     uvicorn --> fastapi
     fastapi --> routes
     fastapi --> admin
@@ -223,7 +223,7 @@ From `rag/routes.py`, `rag/app.py`, `rag/google_oauth.py`, and `rag/admin_routes
 
 | Method | Path | Auth | Behavior |
 | --- | --- | --- | --- |
-| `GET` | `/health` | None | `status`, `rag_data_root`, `embeddings`, `image_embedding_enabled`, `app_mode`, `writes_enabled`, `mcp_write_tools`, `release_id` (from `{RAG_DATA_ROOT}/release.json` when present), `chat_helper`, `nvidia_nim`, `openrouter` (configured flags and optional catalog `model`; no key material). Health does not call Novita, NVIDIA, or OpenRouter |
+| `GET` | `/health` | None | Liveness JSON: `status`, data root, embeddings, `app_mode`, `release_id`, `catalog_doc_count`, `qdrant_points`, `qdrant_backend`, `qdrant_ready`, `warm`, `scan_capped`, helper flags. **503** `degraded` when Qdrant is not ready or warmup is on and `warm` is false. No Novita/NVIDIA/OpenRouter calls or key material |
 | `GET` | `/node-info` | None | This instance (name, public URL, optional Railway service/region/environment), catalog of nodes with Czech roles (`ZÁPIS` / `ČTENÍ` / `STOP`). No secrets |
 | `POST` | `/upload` | Bearer MCP/RAG or Google | PDF, TXT, Markdown, JSON, or GeoJSON → persist + index |
 | `POST` | `/upload/init` | same as `/upload` | Start chunked session; returns `upload_id`, `chunk_size`, `chunk_count`, `expires_at` |
@@ -482,22 +482,36 @@ They are not the embedding path.
 
 ### Vector store
 
-- `QdrantClient(path=str(storage.qdrant_dir))` — embedded on-disk, not a remote Qdrant URL.
-- Default directory: `{RAG_DATA_ROOT}/qdrant` → `/data/rag/qdrant` in the image.
+- Default: `QdrantClient(path=str(storage.qdrant_dir))` — embedded on-disk (`QDRANT_MODE=embedded`).
+- Optional reader server: `QDRANT_MODE=server` → `QdrantClient(url=QDRANT_URL)` (default
+  `http://127.0.0.1:6333`, `QDRANT_PREFER_GRPC=0`). The reader image copies `qdrant/qdrant:v1.20.0`
+  and `deploy/reader-start.sh` starts it with `deploy/qdrant-reader.yaml` when mode is `server`.
+- Default directory: `{RAG_DATA_ROOT}/qdrant` → `/data/rag/qdrant` in the image. Server data:
+  `QDRANT_SERVER_DIR` (default `/data/qdrant-server`).
 - Collection name (hardcoded): `client_domain_knowledge`.
-- Named vectors: `text_vector` (1024, cosine) and `image_vector` (512, cosine). Payload indexes on
+- Named vectors: `text_vector` (1024, cosine) and `image_vector` (512, cosine). Server collections
+  mmap vectors, HNSW, payload, and payload indexes (`on_disk` / `memory=cold`). Optimizer limits:
+  2 segments, 1 optimizer thread, `max_segment_size` ~200 MB, `memmap_threshold` /
+  `indexing_threshold` 10000 KB. Quantization default `none`; `QDRANT_QUANTIZATION=int8` uses
+  `always_ram=false`. Search uses `SearchParams.hnsw_ef` (`QDRANT_HNSW_EF=128`). Dummy local-mode
+  `ones(512)` `image_vector` values are omitted on server writes.
+- Payload indexes on
   `source_type`, `doc_id`, `chunk_sha256`, `localities`, `cast_obce`, `image_id`, `source_key`
   (keyword), `verification_status` (keyword), `doc_status` (keyword), `reliability` (integer), and nested
   `geo_refined.{precision,status,confidence_level,needs_refinement,verified}`. Indexes are created
   idempotently at collection init (skip if the field already exists; no re-embed, no deletes). New
   ingests store empty `localities` / `cast_obce` arrays and `chunk_sha256` (hash of chunk text).
-  Existing points are backfilled with `set_payload` only (no re-embed, no delete).
+  Existing points are backfilled with `set_payload` only when `RAG_STARTUP_BACKFILL=1` (default off).
   `link_locality` denormalizes `obec_id` /
   `cast_obce` onto matching knowledge points. Optional `geo_refined` is written the same way (no
   collection recreate, no migration).
-- Created in `open_qdrant()` if missing. Unnamed single-vector collections, or a marker /
+- Full-collection Python scrolls use `rag.qdrant_scan.iter_scrolled_points` with `RAG_SCAN_BATCH`
+  (64). `RAG_SCAN_MAX_POINTS` is unlimited in embedded mode and 100000 in server mode. Hitting the
+  cap logs a WARNING and sets `/health` `scan_capped`.
+- Created in `open_qdrant()` if missing. Embedded: unnamed single-vector collections, or a marker /
   `embedding_backend.json` whose schema/dimensions do not match, are **deleted and recreated**
-  (vectors in it are lost; files on disk are not). Switching ingest provider (`novita` ↔ `fastembed`)
+  (vectors in it are lost; files on disk are not). Server mode **raises** `QdrantSchemaMismatchError`
+  and never calls `delete_collection`. Switching ingest provider (`novita` ↔ `fastembed`)
   at 1024-dim BGE-M3 does **not** recreate. Toggling `IMAGE_EMBEDDING_ENABLED` does not recreate.
 - In-memory mode (`:memory:`) is not used.
 
@@ -527,7 +541,7 @@ Startup (`python main.py` or Docker `CMD`):
 2. `validate_embedding_configuration()` (ingest and query providers must both be `novita` or `fastembed` at 1024-dim).
 3. Resolve `RAG_DATA_ROOT` (default `/data/rag`; Dockerfile sets the same) and `ACCNT_DATA_ROOT`.
 4. `RagStorage.ensure_layout()` creates `originals/`, `processed/`, `qdrant/`, `versions/`, and empty `index.json`. `ChunkedUploadStore.ensure_layout()` creates `uploads/`.
-5. Open embedded Qdrant; create or recreate the named-vector collection if needed.
+5. Open Qdrant (`embedded` or `server`); create the named-vector collection if needed. Embedded may recreate on layout mismatch; server refuses `delete_collection`. Optional page-cache prefetch then stored-vector warmup; `/health` reports `warm`.
 6. Build FastMCP with DNS-rebinding Host allow-list, register tools, `mcp.streamable_http_app()`.
 7. FastAPI lifespan enters the MCP app’s lifespan; on exit it closes Qdrant.
 8. Session middleware, HTTP routers, static `/ui`, mount `/mcp` with bearer + SSE-complete wrappers.
@@ -621,6 +635,15 @@ See the table in [README.md](../README.md#configuration) for every env var and d
 | --- | --- | --- |
 | `PORT` | `8080` | `uvicorn.run(..., port=PORT)` |
 | `RAG_DATA_ROOT` | `/data/rag` | Originals, processed artifacts, Qdrant, uploads, caches, `index.json` |
+| `QDRANT_MODE` | `embedded` | `embedded` (default, rollback) or `server` (localhost Qdrant 1.20) |
+| `QDRANT_URL` | `http://127.0.0.1:6333` | HTTP URL when `QDRANT_MODE=server` |
+| `QDRANT_HNSW_EF` | `128` | `SearchParams.hnsw_ef` in server mode |
+| `QDRANT_QUANTIZATION` | `none` | `none` or `int8` (`always_ram=false`) |
+| `QDRANT_PREFER_GRPC` | `0` | Client gRPC preference |
+| `RAG_STARTUP_BACKFILL` | `0` | Payload `set_payload` backfill at start |
+| `RAG_SCAN_BATCH` / `RAG_SCAN_MAX_POINTS` | `64` / unlimited embedded, `100000` server | Scroll batch / optional cap (`0`/`off` = unlimited). Cap hits log WARNING and `/health` `scan_capped` |
+| `RAG_QDRANT_PREFETCH` / `RAG_QDRANT_PREFETCH_MAX_MB` | server on / `512` | Sequential mmap prefetch into page cache |
+| `RAG_QDRANT_WARMUP` / `RAG_QDRANT_WARMUP_N` | server on / `30` | Stored-vector search warmup; `/health` `warm` |
 | `ACCNT_DATA_ROOT` | `/data/accnt` | Accounting rollups |
 | `EMBEDDING_PROVIDER` | unset → `novita` | Default for ingest/query when overrides are unset |
 | `EMBEDDING_PROVIDER_INGEST` | falls back to default | `novita` or `fastembed` |
@@ -657,7 +680,7 @@ There is no `.env` file, `.env.example`, or secret manager integration in the re
 | Artifact | `CMD` | Notes |
 | --- | --- | --- |
 | `Dockerfile` | `python main.py` | `ENV APP_MODE=all`; Tesseract + FastEmbed |
-| `Dockerfile.reader` | `python reader_main.py` | No Tesseract/FastEmbed; `EMBEDDING_PROVIDER_QUERY=novita` |
+| `Dockerfile.reader` | `/app/deploy/reader-start.sh` | No Tesseract/FastEmbed; copies `qdrant/qdrant:v1.20.0`; `deploy/install-qdrant-runtime.sh` installs every `ldd` runtime lib and fails on `not found`; `QDRANT_MODE=embedded` by default; `EMBEDDING_PROVIDER_QUERY=novita` |
 | `Dockerfile.ingester` | `python ingester_main.py` | Tesseract + FastEmbed; Novita ingest/query defaults |
 
 Split deploy: [SPLIT_DEPLOY.md](./SPLIT_DEPLOY.md), [deploy/railway/README.md](../deploy/railway/README.md), [deploy/vps/docker-compose.yml](../deploy/vps/docker-compose.yml).
@@ -680,7 +703,8 @@ No multi-stage build, no non-root user, no image pin for `uv:latest`. Aside from
 CI:
 
 - `.github/workflows/super-linter.yml` — Super Linter v4 on changed files vs `main`
-- `.github/workflows/docker-image.yml` — build (and on push to `main`, push) `ghcr.io/<repository>`
+- `.github/workflows/docker-image.yml` — build (and on push to `main`, push) `ghcr.io/<repository>`; also build `Dockerfile.reader` (no push)
+- `.github/workflows/pytest.yml` — pytest on Python 3.11 with a `qdrant/qdrant:v1.20.0` service (`QDRANT_TEST_URL`)
 
 Local run and pytest install lines: [README.md](../README.md#local-run).
 
@@ -708,11 +732,13 @@ Unauthenticated callers can still hit `/health` and `/node-info` (no document bo
 - Application logger `rag.*` with StreamHandler plus an in-memory ring buffer (`rag/logging_setup.py`, 500 entries) exposed at `GET /api/admin/logs` (Google session).
 - Uvicorn default access/error logs.
 - `GET /health` returns liveness, data root, embedding provider status,
-  `app_mode` / `writes_enabled`, `release_id`, `chat_helper` flags
+  `app_mode` / `writes_enabled`, `release_id`, `catalog_doc_count`, `qdrant_points`,
+  `qdrant_backend`, `qdrant_ready`, `warm`, `chat_helper` flags
   (prepaid billing, rerank/chat configured), and `nvidia_nim` / `openrouter`
   status objects (`configured`, optional catalog `model`; OpenRouter also
-  `management_configured`). It does not probe Qdrant, Novita, NVIDIA, or
-  OpenRouter, and it does not return key material.
+  `management_configured`). It does not call Novita, NVIDIA, or OpenRouter, and it
+  does not return key material. When `RAG_QDRANT_WARMUP` is on and `warm` is false
+  (or Qdrant is not ready), status is `degraded` with HTTP 503.
 - `GET /node-info` returns the public node catalog and this instance's Railway identity fields; it does not include secrets.
 - MCP tool failures are returned as strings and recorded in accounting; they are also logged on the search path.
 - Accounting under `ACCNT_DATA_ROOT`: daily JSON rollups and JSONL events for embeddings, MCP tools, HTTP routes, and outbound fetches. No budgets or dollar conversion.
@@ -739,7 +765,7 @@ Current gaps (not a history of old bugs):
 8. **No lockfile**; most Docker deps unpinned. CI runs Super Linter, pytest (Python 3.11), and the Docker image build.
 9. **No Docker HEALTHCHECK** despite `curl` and `/health`.
 10. **Novita ingest (and Novita query) is one HTTP call per text string**, with no batch `input` array, retries, or 429 handling. FastEmbed ingest/query batches locally where applicable.
-11. Recreating a Qdrant collection on schema mismatch **drops existing vectors**.
+11. Recreating a Qdrant collection on schema mismatch **drops existing vectors** in **embedded** mode. Server mode raises `QdrantSchemaMismatchError` and never calls `delete_collection`.
 12. **Novita HTTP vs FastEmbed ONNX BGE-M3 vectors can drift** across ingest/query provider mixes.
 13. **CLIP + BGE-M3 together** can exceed 8GB RAM. Visual search stays off unless `IMAGE_EMBEDDING_ENABLED=true`.
 14. **`SESSION_SECRET` unset** yields an ephemeral cookie secret (sessions reset on restart).

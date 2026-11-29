@@ -16,7 +16,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from qdrant_client import QdrantClient
 
@@ -484,8 +484,8 @@ def node_info(request: Request) -> dict[str, Any]:
         raise
 
 
-@router.get("/health")
-def health(request: Request) -> dict[str, object]:
+@router.get("/health", response_model=None)
+def health(request: Request) -> dict[str, object] | JSONResponse:
     """Liveness probe for container orchestration."""
     try:
         validate_embedding_configuration()
@@ -498,9 +498,12 @@ def health(request: Request) -> dict[str, object]:
             sync_push_on_ingest_enabled,
         )
         from rag.publish.diff import catalog_fingerprint
+        from rag.qdrant_backend import qdrant_mode, qdrant_warmup_enabled
+        from rag.qdrant_scan import scan_cap_hit_stats
 
         catalog_count = len(catalog_fingerprint(storage))
         qdrant_points: dict[str, int | None] = {}
+        qdrant_ready = bool(getattr(request.app.state, "qdrant_ready", True))
         try:
             qdrant = _qdrant(request)
             for name in (COLLECTION_NAME, LOCALITY_LINKS_COLLECTION):
@@ -515,9 +518,17 @@ def health(request: Request) -> dict[str, object]:
                 COLLECTION_NAME: None,
                 LOCALITY_LINKS_COLLECTION: None,
             }
+            qdrant_ready = False
 
+        qdrant_warm = bool(getattr(request.app.state, "qdrant_warm", True))
+        qdrant_backend = str(
+            getattr(request.app.state, "qdrant_backend", None) or qdrant_mode()
+        )
+        status = "ok"
+        if not qdrant_ready or (qdrant_warmup_enabled() and not qdrant_warm):
+            status = "degraded"
         body: dict[str, object] = {
-            "status": "ok",
+            "status": status,
             "rag_data_root": _rag_data_root(request),
             "embeddings": embedding_provider_status(),
             "image_embedding_enabled": image_embedding_enabled(),
@@ -525,13 +536,19 @@ def health(request: Request) -> dict[str, object]:
             "release_id": release.get("release_id") if release else None,
             "catalog_doc_count": catalog_count,
             "qdrant_points": qdrant_points,
+            "qdrant_backend": qdrant_backend,
+            "qdrant_ready": qdrant_ready,
+            "warm": qdrant_warm,
+            **scan_cap_hit_stats(),
             "sync_enabled": sync_api_enabled(),
             "sync_push_on_ingest": sync_push_on_ingest_enabled(),
             "chat_helper": helper_public_status(),
             "nvidia_nim": nvidia_nim_status(),
             "openrouter": openrouter_status(),
         }
-        _record_http(route="health", ok=True)
+        _record_http(route="health", ok=status == "ok")
+        if status != "ok":
+            return JSONResponse(content=body, status_code=503)
         return body
     except Exception as exc:  # noqa: BLE001 - still report health accounting failures
         _record_http(route="health", ok=False, error=str(exc))

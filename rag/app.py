@@ -41,10 +41,17 @@ from rag.logging_setup import configure_logging, get_logger
 from rag.mcp_tools import register_mcp_tools
 from rag.node_info import MCP_WRITE_TOOLS, NodeWriteGuard
 from rag.publish.sync_api import router as sync_router
+from rag.qdrant_backend import (
+    prefetch_qdrant_page_cache,
+    qdrant_mode,
+    qdrant_prefetch_enabled,
+    qdrant_warmup_enabled,
+    resolve_qdrant_server_dir,
+)
 from rag.routes import router
 from rag.storage import RagStorage
 from rag.trails_sync import maybe_drain_on_startup
-from rag.vectorstore import open_qdrant
+from rag.vectorstore import open_qdrant, warmup_qdrant
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 MCP_TOOL_DOCS = {
@@ -105,6 +112,21 @@ def create_app(
     accounting.ensure_layout()
     set_global_store(accounting)
     qdrant = open_qdrant(storage.qdrant_dir, collection_name=COLLECTION_NAME)
+    qdrant_backend = qdrant_mode()
+    qdrant_ready = True
+    qdrant_warm = True
+    if qdrant_prefetch_enabled():
+        try:
+            prefetch_qdrant_page_cache(resolve_qdrant_server_dir())
+        except Exception:  # noqa: BLE001 - prefetch is best-effort
+            logger.exception("Qdrant page-cache prefetch failed")
+    if qdrant_warmup_enabled():
+        try:
+            warm_stats = warmup_qdrant(qdrant, collection_name=COLLECTION_NAME)
+            qdrant_warm = bool(warm_stats.get("warm"))
+        except Exception:  # noqa: BLE001 - health reports not-warm / degraded
+            logger.exception("Qdrant warmup failed")
+            qdrant_warm = False
     maybe_drain_on_startup(qdrant, storage.trails_outbox_path)
     from rag.trails_sync import maybe_drain_objects_on_startup
 
@@ -113,11 +135,12 @@ def create_app(
     include_writes = mcp_include_write_tools()
     logger.info(
         "Opened RAG data root=%s accnt_root=%s collection=%s app_mode=%s "
-        "ingest=%s query=%s dim=%s image_embedding=%s",
+        "qdrant_backend=%s ingest=%s query=%s dim=%s image_embedding=%s",
         root,
         accnt_root,
         COLLECTION_NAME,
         mode,
+        qdrant_backend,
         providers.get("ingest_provider"),
         providers.get("query_provider"),
         embedding_dim(),
@@ -196,6 +219,9 @@ def create_app(
     app.state.mcp_tools = mcp_tool_names
     app.state.mcp_tool_docs = mcp_tool_docs
     app.state.app_mode = mode
+    app.state.qdrant_backend = qdrant_backend
+    app.state.qdrant_ready = qdrant_ready
+    app.state.qdrant_warm = qdrant_warm
 
     app.include_router(router)
     app.include_router(auth_router)

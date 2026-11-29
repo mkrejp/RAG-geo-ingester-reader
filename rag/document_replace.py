@@ -57,6 +57,7 @@ from rag.processing import (
     TEXT_EXTENSIONS,
     process_document,
 )
+from rag.qdrant_scan import iter_scrolled_points
 from rag.storage import DocumentMeta, RagStorage, utc_now_iso
 from rag.vectorstore import build_named_vector
 from rag.verification_meta import chunk_payload_fields
@@ -236,24 +237,17 @@ def _scroll_points(
     payload_filter: Filter,
     with_vectors: bool = False,
 ) -> list[Any]:
-    """Scroll every point matching ``payload_filter``."""
-    if not qdrant.collection_exists(collection_name):
-        return []
-    points: list[Any] = []
-    offset: Any = None
-    while True:
-        batch, offset = qdrant.scroll(
-            collection_name=collection_name,
+    """Scroll points matching ``payload_filter`` with ``RAG_SCAN_*`` caps."""
+    return list(
+        iter_scrolled_points(
+            qdrant,
+            collection_name,
             scroll_filter=payload_filter,
-            limit=_SCROLL_LIMIT,
-            offset=offset,
             with_payload=True,
             with_vectors=with_vectors,
+            batch_size=_SCROLL_LIMIT,
         )
-        points.extend(batch)
-        if offset is None:
-            break
-    return points
+    )
 
 
 def _point_ids(points: list[Any]) -> list[int | str | uuid.UUID]:

@@ -18,14 +18,15 @@ from rag.embeddings import (
     embedding_url,
     resolve_embedding_provider,
 )
+from rag.google_oauth import require_google_user
 from rag.image_embed import (
     CLIP_TEXT_MODEL,
     CLIP_VISION_MODEL,
     IMAGE_EMBEDDING_DIM,
     image_embedding_enabled,
 )
-from rag.google_oauth import require_google_user
 from rag.logging_setup import get_log_handler, get_logger
+from rag.qdrant_backend import qdrant_data_dir, qdrant_mode, resolve_qdrant_server_dir
 from rag.storage import RagStorage
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -159,7 +160,8 @@ def admin_status(request: Request) -> dict[str, Any]:
             "size_bytes": _dir_size(storage.root),
             "originals_bytes": _dir_size(storage.originals_dir),
             "processed_bytes": _dir_size(storage.processed_dir),
-            "qdrant_bytes": _dir_size(storage.qdrant_dir),
+            "qdrant_bytes": _dir_size(qdrant_data_dir(storage.qdrant_dir)),
+            "qdrant_backend": qdrant_mode(),
             "index_exists": storage.index_path.exists(),
             "accnt_root": str(getattr(request.app.state, "accnt_data_root", "")),
         },
@@ -270,7 +272,12 @@ def admin_volume(request: Request) -> dict[str, Any]:
         "entries": {
             "originals": _list_tree(storage.originals_dir),
             "processed": _list_tree(storage.processed_dir),
-            "qdrant": _list_tree(storage.qdrant_dir),
+            "qdrant": _list_tree(qdrant_data_dir(storage.qdrant_dir)),
+            "qdrant_server": (
+                _list_tree(resolve_qdrant_server_dir())
+                if qdrant_mode() == "server"
+                else []
+            ),
             "index": {
                 "path": str(storage.index_path),
                 "exists": storage.index_path.exists(),

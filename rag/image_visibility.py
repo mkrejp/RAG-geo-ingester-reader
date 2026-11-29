@@ -22,6 +22,7 @@ from rag.provenance_meta import (
     document_provenance_from_extra,
     normalize_provenance_metadata,
 )
+from rag.qdrant_scan import iter_scrolled_points
 from rag.storage import DocumentMeta, ImageMeta, RagStorage
 
 logger = get_logger("rag.image_visibility")
@@ -117,25 +118,17 @@ def _scroll_image_payloads(
         return []
     filt = _image_id_filter(doc_id, image_id)
     payloads: list[dict[str, Any]] = []
-    next_offset: Any = None
-    while True:
-        batch, next_offset = qdrant.scroll(
-            collection_name=collection_name,
-            scroll_filter=filt,
-            limit=32,
-            offset=next_offset,
-            with_payload=True,
-            with_vectors=False,
-        )
-        if not batch:
-            break
-        for point in batch:
-            payload = dict(point.payload or {})
-            source_type = str(payload.get("source_type") or "")
-            if source_type in ("pdf_image", "pdf_figure"):
-                payloads.append(payload)
-        if next_offset is None:
-            break
+    for point in iter_scrolled_points(
+        qdrant,
+        collection_name,
+        scroll_filter=filt,
+        with_payload=True,
+        with_vectors=False,
+    ):
+        payload = dict(point.payload or {})
+        source_type = str(payload.get("source_type") or "")
+        if source_type in ("pdf_image", "pdf_figure"):
+            payloads.append(payload)
     return payloads
 
 
