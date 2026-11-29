@@ -11,6 +11,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import PointStruct
 
 from rag.config import FIGURE_INDEX_VERSION, figure_index_enabled
+from rag.document_delete import delete_qdrant_points_for_doc
 from rag.document_patch import write_verification_payload
 from rag.embeddings import get_ingest_embeddings
 from rag.figure_index import index_pdf_figures, reindex_figures_for_doc
@@ -33,6 +34,38 @@ from rag.verification_meta import chunk_payload_fields
 
 EmbedFn = Callable[[str], list[float]]
 logger = get_logger("rag.ingest")
+
+INGEST_READY_STATUS = "ready"
+INGEST_INDEXING_STATUS = "indexing"
+INGEST_FAILED_STATUS = "failed"
+
+
+def _drop_partial_points(
+    qdrant: QdrantClient,
+    *,
+    collection_name: str,
+    doc_id: str,
+) -> None:
+    """Delete vector points for ``doc_id`` after a failed ingest write.
+
+    Uses a payload filter delete. Never calls ``delete_collection``.
+    """
+    try:
+        removed = delete_qdrant_points_for_doc(
+            qdrant,
+            collection_name=collection_name,
+            doc_id=doc_id,
+        )
+        logger.warning(
+            "Removed %s partial Qdrant points for failed ingest doc_id=%s",
+            removed,
+            doc_id,
+        )
+    except Exception:  # noqa: BLE001 - still mark the catalog failed
+        logger.exception(
+            "Failed to remove partial Qdrant points for doc_id=%s",
+            doc_id,
+        )
 
 
 def content_sha256(data: bytes) -> str:
@@ -181,52 +214,59 @@ def ingest_bytes(
         )
         chunk_fields = chunk_payload_fields(verification_fields)
         figure_fields = figure_extra_from_document(verification_fields)
-        if skip_duplicate:
-            existing = storage.find_by_sha256(digest)
-            if existing is not None:
-                reused = {
-                    "status": "exists",
-                    "doc_id": existing.doc_id,
-                    "filename": existing.filename,
-                    "chunks_indexed": existing.chunk_count,
-                    "sha256": existing.sha256,
-                    "reused": True,
-                }
-                if source_url:
-                    reused["source_url"] = source_url
-                needs_figures = (
-                    reprocess_figures
-                    or existing.figure_index_version < FIGURE_INDEX_VERSION
-                )
-                if (
-                    needs_figures
-                    and _is_pdf_filename(existing.filename)
-                    and figure_index_enabled()
-                ):
-                    try:
-                        result = reindex_figures_for_doc(
-                            storage=storage,
-                            qdrant=qdrant,
-                            collection_name=collection_name,
-                            doc_id=existing.doc_id,
-                            force=reprocess_figures,
-                        )
-                        reused["figures_reindexed"] = result.get("figures_reindexed", 0)
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning(
-                            "Figure reindex on duplicate failed doc_id=%s: %s",
-                            existing.doc_id,
-                            exc,
-                        )
-                logger.info(
-                    "Ingest reused existing doc_id=%s filename=%s chunks=%s",
-                    existing.doc_id,
-                    existing.filename,
-                    existing.chunk_count,
-                )
-                return reused
+        existing = storage.find_by_sha256(digest) if skip_duplicate else None
+        if existing is not None and existing.status == INGEST_READY_STATUS:
+            reused = {
+                "status": "exists",
+                "doc_id": existing.doc_id,
+                "filename": existing.filename,
+                "chunks_indexed": existing.chunk_count,
+                "sha256": existing.sha256,
+                "reused": True,
+            }
+            if source_url:
+                reused["source_url"] = source_url
+            needs_figures = (
+                reprocess_figures
+                or existing.figure_index_version < FIGURE_INDEX_VERSION
+            )
+            if (
+                needs_figures
+                and _is_pdf_filename(existing.filename)
+                and figure_index_enabled()
+            ):
+                try:
+                    result = reindex_figures_for_doc(
+                        storage=storage,
+                        qdrant=qdrant,
+                        collection_name=collection_name,
+                        doc_id=existing.doc_id,
+                        force=reprocess_figures,
+                    )
+                    reused["figures_reindexed"] = result.get("figures_reindexed", 0)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Figure reindex on duplicate failed doc_id=%s: %s",
+                        existing.doc_id,
+                        exc,
+                    )
+            logger.info(
+                "Ingest reused existing doc_id=%s filename=%s chunks=%s",
+                existing.doc_id,
+                existing.filename,
+                existing.chunk_count,
+            )
+            return reused
 
-        doc_id = str(uuid.uuid4())
+        if existing is not None:
+            doc_id = existing.doc_id
+            _drop_partial_points(
+                qdrant,
+                collection_name=collection_name,
+                doc_id=doc_id,
+            )
+        else:
+            doc_id = str(uuid.uuid4())
         logger.info(
             "Ingesting filename=%s bytes=%s source_url=%s doc_id=%s",
             filename,
@@ -272,7 +312,7 @@ def ingest_bytes(
             fulltext=fulltext,
             chunks=chunks,
             images=images,
-            status="ready",
+            status=INGEST_INDEXING_STATUS,
         )
         meta.extra = {**meta.extra, **verification_fields}
         storage.write_meta(meta)
@@ -368,19 +408,36 @@ def ingest_bytes(
             )
             indexed_images += 1
 
-        if points:
-            upsert_points_batched(
+        try:
+            if points:
+                upsert_points_batched(
+                    qdrant,
+                    collection_name=collection_name,
+                    points=points,
+                    wait=True,
+                )
+            write_verification_payload(
                 qdrant,
                 collection_name=collection_name,
-                points=points,
-                wait=True,
+                doc_id=doc_id,
+                fields=verification_fields,
             )
-        write_verification_payload(
-            qdrant,
-            collection_name=collection_name,
-            doc_id=doc_id,
-            fields=verification_fields,
-        )
+        except Exception:
+            logger.exception(
+                "Ingest Qdrant write failed doc_id=%s; dropping partial points",
+                doc_id,
+            )
+            _drop_partial_points(
+                qdrant,
+                collection_name=collection_name,
+                doc_id=doc_id,
+            )
+            meta.status = INGEST_FAILED_STATUS
+            storage.write_meta(meta)
+            raise
+
+        meta.status = INGEST_READY_STATUS
+        storage.write_meta(meta)
 
         result = {
             "status": "Success",
