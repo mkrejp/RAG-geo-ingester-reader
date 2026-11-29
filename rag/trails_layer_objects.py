@@ -1118,7 +1118,9 @@ def _collect_ops_for_docs(
     return _filter_unchanged(ops, acks)
 
 
-def _maybe_attach_caption_translations(*, forwarded_count: int) -> dict[str, Any] | None:
+def _maybe_attach_caption_translations(
+    *, forwarded_count: int
+) -> dict[str, Any] | None:
     """Invoke opt-in Trails translations POST; never raises."""
     try:
         from rag.trails_caption_translations import (

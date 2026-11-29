@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-import pytest
 from _pytest.monkeypatch import MonkeyPatch
 
 from rag.trails_caption_translations import (
@@ -22,9 +21,7 @@ def test_build_catalog_translations_body_shapes() -> None:
         "dry_run": True,
         "allow_production": False,
     }
-    assert build_catalog_translations_body(
-        dry_run=False, allow_production=True
-    ) == {
+    assert build_catalog_translations_body(dry_run=False, allow_production=True) == {
         "dry_run": False,
         "allow_production": True,
     }

@@ -2,7 +2,7 @@
 
 Trails Assemblage owns translated visitor text on `layer_objects`. This RAG service
 does **not** machine-translate Qdrant chunks, re-embed the ~41k-chunk index, or call
-paid Novita from this repo for captions.
+paid Novita from this repository for captions.
 
 ## Storage contract (Trails)
 
@@ -15,7 +15,7 @@ paid Novita from this repo for captions.
 RAG continues to store and search Czech source text; English UI reads Trails
 `translations`, not translated vectors.
 
-## Backfill and production runs (Trails repo)
+## Backfill and production runs (Trails repository)
 
 After the Trails i18n and Variant A PRs merge, the **RAG writer agent** runs the
 Trails backfill from **TrailsAssemblage** (not from fastmcp-rag-timer):
@@ -30,7 +30,7 @@ uv run python -m importers.translate_captions --apply --allow-production
 
 Requirements:
 
-- Run from the Trails repo checkout.
+- Run from the Trails repository checkout.
 - `DATABASE_URL` and `NOVITA_API_KEY` must already be in the environment.
 - Never print or log API keys.
 
@@ -49,7 +49,7 @@ Then, when ready and under the $5 cap:
 { "dry_run": false, "allow_production": true }
 ```
 
-## RAG ingest hook (this repo, default off)
+## RAG ingest hook (this repository, default off)
 
 After a successful `POST /catalog/objects` forward, this service may call the same
 Trails translations endpoint **only** when explicitly enabled:
