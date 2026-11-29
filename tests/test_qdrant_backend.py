@@ -129,7 +129,9 @@ def test_open_qdrant_server_refuses_delete_on_mismatch(
     info.config.params.vectors = VectorParams(size=1536, distance=Distance.COSINE)
     client.get_collection.return_value = info
     with patch("rag.vectorstore.make_qdrant_client", return_value=client):
-        with pytest.raises(QdrantSchemaMismatchError, match="refusing delete_collection"):
+        with pytest.raises(
+            QdrantSchemaMismatchError, match="refusing delete_collection"
+        ):
             open_qdrant(tmp_path / "qdrant")
     client.delete_collection.assert_not_called()
 
@@ -176,9 +178,7 @@ def test_prefetch_qdrant_page_cache_respects_cap(
     assert stats["bytes"] > 0
 
 
-def test_migrate_default_is_dry_run(
-    monkeypatch: MonkeyPatch, tmp_path: Path
-) -> None:
+def test_migrate_default_is_dry_run(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
     """Migration without ``--apply`` does not create collections or upsert."""
     source = tmp_path / "points.jsonl"
     source.write_text(

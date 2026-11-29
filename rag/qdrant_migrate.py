@@ -15,23 +15,23 @@ from qdrant_client.models import PointStruct, SearchParams
 
 from rag.config import COLLECTION_NAME, LOCALITY_LINKS_COLLECTION
 from rag.logging_setup import get_logger
+from rag.publish.qdrant_sync import (
+    DEFAULT_SYNC_COLLECTIONS,
+    iter_points_jsonl,
+    serialize_point_record,
+)
 from rag.qdrant_backend import (
     knowledge_collection_kwargs,
     locality_links_collection_kwargs,
     make_qdrant_server_client,
     normalize_named_vectors,
 )
-from rag.publish.qdrant_sync import (
-    DEFAULT_SYNC_COLLECTIONS,
-    iter_points_jsonl,
-    serialize_point_record,
-)
 from rag.vectorstore import (
     IMAGE_VECTOR_NAME,
     TEXT_VECTOR_NAME,
     _locality_point_vector,
-    ensure_payload_indexes,
     ensure_locality_links_collection,
+    ensure_payload_indexes,
 )
 
 logger = get_logger("rag.qdrant_migrate")
@@ -177,7 +177,10 @@ def ensure_target_collections(
     plan: dict[str, Any] = {}
     for name, kwargs_fn in (
         (COLLECTION_NAME, lambda: knowledge_collection_kwargs(server=True)),
-        (LOCALITY_LINKS_COLLECTION, lambda: locality_links_collection_kwargs(server=True)),
+        (
+            LOCALITY_LINKS_COLLECTION,
+            lambda: locality_links_collection_kwargs(server=True),
+        ),
     ):
         exists = client.collection_exists(name)
         count = 0
@@ -376,7 +379,9 @@ def _source_doc_histogram(source: Path) -> Counter[str]:
     """Count ``doc_id`` values on the knowledge collection in ``source``."""
     counts: Counter[str] = Counter()
     for record in iter_source_records(source, collections=(COLLECTION_NAME,)):
-        payload = record.get("payload") if isinstance(record.get("payload"), Mapping) else {}
+        payload = (
+            record.get("payload") if isinstance(record.get("payload"), Mapping) else {}
+        )
         doc_id = str((payload or {}).get("doc_id") or "")
         if doc_id:
             counts[doc_id] += 1
@@ -425,9 +430,7 @@ def _sample_id_report(
         return {"sampled": 0, "payload_matches": 0, "vector_matches": 0}
     chosen = records if len(records) <= sample_ids else rng.sample(records, sample_ids)
     ids = [str(rec["id"]) for rec in chosen]
-    retrieved = _retrieve_vector_map(
-        target, collection_name=COLLECTION_NAME, ids=ids
-    )
+    retrieved = _retrieve_vector_map(target, collection_name=COLLECTION_NAME, ids=ids)
     payload_ok = 0
     vector_ok = 0
     missing = 0
@@ -442,10 +445,16 @@ def _sample_id_report(
             k: dst_payload.get(k) for k in src_payload
         }:
             payload_ok += 1
-        src_vec_map = rec.get("vector") if isinstance(rec.get("vector"), Mapping) else {}
+        src_vec_map = (
+            rec.get("vector") if isinstance(rec.get("vector"), Mapping) else {}
+        )
         src_vec = _as_vector_list((src_vec_map or {}).get(TEXT_VECTOR_NAME))
         dst_vec = _named_vector(point, TEXT_VECTOR_NAME)
-        if src_vec and dst_vec and cosine_similarity(src_vec, dst_vec) >= COSINE_MATCH_MIN:
+        if (
+            src_vec
+            and dst_vec
+            and cosine_similarity(src_vec, dst_vec) >= COSINE_MATCH_MIN
+        ):
             vector_ok += 1
     return {
         "sampled": len(chosen),
@@ -515,7 +524,9 @@ def compare_queries(
 ) -> dict[str, Any]:
     """Shadow-compare top-10 embedded exact vs server HNSW for stored queries."""
     if is_jsonl_source(source):
-        raise ValueError("--compare-queries requires an embedded Qdrant directory source")
+        raise ValueError(
+            "--compare-queries requires an embedded Qdrant directory source"
+        )
     vectors = _load_query_vectors(queries_path, max_queries)
     embedded = open_embedded_source(source)
     server = make_qdrant_server_client(target_url)

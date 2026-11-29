@@ -9,10 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 from qdrant_client.models import PointStruct
 
-from rag.qdrant_backend import (
-    knowledge_collection_kwargs,
-    make_qdrant_server_client,
-)
+from rag.qdrant_backend import knowledge_collection_kwargs, make_qdrant_server_client
 from rag.qdrant_synth import (
     SYNTH_COLLECTION,
     format_report,

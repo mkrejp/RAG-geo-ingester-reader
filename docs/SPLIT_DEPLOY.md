@@ -172,7 +172,20 @@ Keep `scripts/rag-publish.py` + `scripts/rag-apply-release.sh` for disaster reco
 - Routine deltas: live push (above) or CLI JSONL (`--stage-qdrant`). Upserts must resend every named vector present on the point (omitted named vector ⇒ nulled).
 - Lock: second opener gets `RuntimeError` … already accessed…; lockfile `{qdrant_dir}/.lock`. Live push avoids a second opener by reusing the reader's client.
 
-**Optional Qdrant server (reader, mmap):** default remains `QDRANT_MODE=embedded` so a merge does not change behaviour. Set `QDRANT_MODE=server` to run `qdrant/qdrant:v1.20.0` on `127.0.0.1` inside the reader container (`deploy/qdrant-reader.yaml`, `deploy/reader-start.sh`). Vectors, HNSW, payload, and payload indexes are mmap'd (`on_disk` / `memory=cold`). Process keys verified against v1.20 `config.yaml`: `QDRANT__STORAGE__ON_DISK_PAYLOAD`, `QDRANT__STORAGE__PAYLOAD__MEMORY`, `QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS`, `QDRANT__STORAGE__OPTIMIZERS__MAX_SEGMENT_SIZE_KB`, `QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB`, `QDRANT__STORAGE__OPTIMIZERS__MAX_OPTIMIZATION_THREADS`, `QDRANT__STORAGE__HNSW_INDEX__ON_DISK`, `QDRANT__STORAGE__COLLECTION__VECTORS__ON_DISK`. There is **no** `QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD_KB` in 1.20; collection create sets `OptimizersConfigDiff.memmap_threshold=10000`.
+**Optional Qdrant server (reader, mmap):** default remains `QDRANT_MODE=embedded` so a merge does not change behaviour. Set `QDRANT_MODE=server` to run `qdrant/qdrant:v1.20.0` on `127.0.0.1` inside the reader container (`deploy/qdrant-reader.yaml`, `deploy/reader-start.sh`). Vectors, HNSW, payload, and payload indexes are mmap'd (`on_disk` / `memory=cold`).
+
+Process keys verified against v1.20 `config.yaml`:
+
+- `QDRANT__STORAGE__ON_DISK_PAYLOAD`
+- `QDRANT__STORAGE__PAYLOAD__MEMORY`
+- `QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS`
+- `QDRANT__STORAGE__OPTIMIZERS__MAX_SEGMENT_SIZE_KB`
+- `QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB`
+- `QDRANT__STORAGE__OPTIMIZERS__MAX_OPTIMIZATION_THREADS`
+- `QDRANT__STORAGE__HNSW_INDEX__ON_DISK`
+- `QDRANT__STORAGE__COLLECTION__VECTORS__ON_DISK`
+
+There is **no** `QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD_KB` in 1.20; collection create sets `OptimizersConfigDiff.memmap_threshold=10000`.
 
 | Name | Default | Role |
 | --- | --- | --- |

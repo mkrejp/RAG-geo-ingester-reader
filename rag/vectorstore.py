@@ -1120,4 +1120,3 @@ def warmup_qdrant(
         )
     logger.info("Qdrant warmup completed queries=%s", len(vectors))
     return {"warm": True, "queries": len(vectors)}
-

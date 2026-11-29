@@ -223,7 +223,7 @@ From `rag/routes.py`, `rag/app.py`, `rag/google_oauth.py`, and `rag/admin_routes
 
 | Method | Path | Auth | Behavior |
 | --- | --- | --- | --- |
-| `GET` | `/health` | None | `status`, `rag_data_root`, `embeddings`, `image_embedding_enabled`, `app_mode`, `writes_enabled`, `mcp_write_tools`, `release_id` (from `{RAG_DATA_ROOT}/release.json` when present), `catalog_doc_count`, `qdrant_points`, `qdrant_backend`, `qdrant_ready`, `warm`, `chat_helper`, `nvidia_nim`, `openrouter` (configured flags and optional catalog `model`; no key material). Returns **503** `degraded` when Qdrant is not ready or warmup is enabled and `warm` is false. Health does not call Novita, NVIDIA, or OpenRouter |
+| `GET` | `/health` | None | Liveness JSON: `status`, data root, embeddings, `app_mode`, `release_id`, `catalog_doc_count`, `qdrant_points`, `qdrant_backend`, `qdrant_ready`, `warm`, helper flags. **503** `degraded` when Qdrant is not ready or warmup is on and `warm` is false. No Novita/NVIDIA/OpenRouter calls or key material |
 | `GET` | `/node-info` | None | This instance (name, public URL, optional Railway service/region/environment), catalog of nodes with Czech roles (`ZÁPIS` / `ČTENÍ` / `STOP`). No secrets |
 | `POST` | `/upload` | Bearer MCP/RAG or Google | PDF, TXT, Markdown, JSON, or GeoJSON → persist + index |
 | `POST` | `/upload/init` | same as `/upload` | Start chunked session; returns `upload_id`, `chunk_size`, `chunk_count`, `expires_at` |

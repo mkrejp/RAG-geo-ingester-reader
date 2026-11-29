@@ -437,7 +437,11 @@ def knowledge_collection_kwargs(*, server: bool | None = None) -> dict[str, Any]
         }
     vectors_on_disk = qdrant_vectors_on_disk(server=True)
     hnsw_on_disk = qdrant_hnsw_on_disk(server=True)
-    hnsw_kwargs: dict[str, Any] = {"m": 16, "ef_construct": 128, "on_disk": hnsw_on_disk}
+    hnsw_kwargs: dict[str, Any] = {
+        "m": 16,
+        "ef_construct": 128,
+        "on_disk": hnsw_on_disk,
+    }
     if hnsw_on_disk:
         hnsw_kwargs["memory"] = Memory.COLD
     hnsw = HnswConfigDiff(**hnsw_kwargs)

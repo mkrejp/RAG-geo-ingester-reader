@@ -6,10 +6,10 @@ import json
 import os
 import re
 import shutil
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from collections.abc import Iterator
 from typing import Any, Mapping, cast
 
 _IMAGE_ID_RE = re.compile(r"^[a-f0-9]{16}$")

@@ -90,9 +90,7 @@ def qdrant_server_pid() -> int | None:
 
 def unit_vector(index: int, dim: int = TEXT_EMBEDDING_DIM) -> list[float]:
     """Return a deterministic unit vector derived from ``index``."""
-    values = [
-        math.sin((index + 1) * (offset + 1) * 0.017) for offset in range(dim)
-    ]
+    values = [math.sin((index + 1) * (offset + 1) * 0.017) for offset in range(dim)]
     norm = math.sqrt(sum(value * value for value in values))
     if norm <= 0.0:
         values[0] = 1.0
@@ -240,11 +238,13 @@ def run_scale_bench(
                 client, collection=collection, queries=queries
             )
             rss = snapshot_rss()
-            row = {
+            row: dict[str, Any] = {
                 "scale": int(factor),
                 "points": existing,
                 "qdrant_ms": round(qdrant_ms, 3),
-                **rss,
+                "python_rss_anon_kb": rss["python_rss_anon_kb"],
+                "qdrant_pid": rss["qdrant_pid"],
+                "qdrant_rss_anon_kb": rss["qdrant_rss_anon_kb"],
             }
             rows.append(row)
             logger.info(

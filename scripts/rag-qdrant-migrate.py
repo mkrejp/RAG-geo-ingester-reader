@@ -25,11 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rag.qdrant_backend import DEFAULT_QDRANT_URL, resolve_qdrant_hnsw_ef  # noqa: E402
-from rag.qdrant_migrate import (  # noqa: E402
-    compare_queries,
-    migrate,
-    verify_migration,
-)
+from rag.qdrant_migrate import compare_queries, migrate, verify_migration  # noqa: E402
 
 
 def main() -> int:
