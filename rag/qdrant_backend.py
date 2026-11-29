@@ -2,7 +2,8 @@
 
 ``QDRANT_MODE=embedded`` keeps ``QdrantClient(path=...)`` so a merge does not
 change runtime behaviour. ``QDRANT_MODE=server`` talks to a Qdrant process
-bound to localhost (see ``deploy/qdrant-reader.yaml``).
+bound to localhost (see ``deploy/qdrant-reader.yaml`` /
+``deploy/qdrant-ingester.yaml``).
 
 Server collections mmap vectors, HNSW, and payload (``on_disk=true``) so RSS
 does not grow with the corpus. Each placement is overridable via env.
@@ -36,6 +37,7 @@ DEFAULT_INDEXING_THRESHOLD_KB = 10_000
 DEFAULT_SEARCH_THREADS = 2
 DEFAULT_SEGMENT_NUMBER = 2
 DEFAULT_OPTIMIZATION_THREADS = 1
+DEFAULT_UPSERT_BATCH = 128
 QDRANT_SERVER_IMAGE = "qdrant/qdrant:v1.20.0"
 WARMUP_VECTORS_NAME = "warmup_vectors.npy"
 BACKEND_MARKER_NAME = "embedding_backend.json"
@@ -51,8 +53,11 @@ QDRANT_V20_STORAGE_ENV_KEYS: tuple[str, ...] = (
     "QDRANT__STORAGE__OPTIMIZERS__MAX_SEGMENT_SIZE_KB",
     "QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB",
     "QDRANT__STORAGE__OPTIMIZERS__MAX_OPTIMIZATION_THREADS",
+    "QDRANT__STORAGE__OPTIMIZERS__FLUSH_INTERVAL_SEC",
+    "QDRANT__STORAGE__WAL__WAL_CAPACITY_MB",
     "QDRANT__STORAGE__HNSW_INDEX__ON_DISK",
     "QDRANT__STORAGE__COLLECTION__VECTORS__ON_DISK",
+    "QDRANT__SERVICE__MAX_REQUEST_SIZE_MB",
 )
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
@@ -197,9 +202,19 @@ def resolve_warmup_vectors_path() -> Path:
 def startup_backfill_enabled() -> bool:
     """Return whether start-up payload backfill runs (``RAG_STARTUP_BACKFILL``).
 
-    Default **off**. Enable with ``RAG_STARTUP_BACKFILL=1`` when a store still
-    needs ``chunk_sha256`` / locality backfill.
+    Default **off**. Enable with ``RAG_STARTUP_BACKFILL=1`` in embedded mode
+    when a store still needs ``chunk_sha256`` / locality backfill.
+
+    Server mode is always off (a full payload scan at boot is unbounded);
+    use ``scripts/rag-qdrant-backfill.py`` instead.
     """
+    if qdrant_mode_is_server():
+        if _bool_env("RAG_STARTUP_BACKFILL", False):
+            logger.warning(
+                "RAG_STARTUP_BACKFILL is ignored in server mode; "
+                "run scripts/rag-qdrant-backfill.py"
+            )
+        return False
     return _bool_env("RAG_STARTUP_BACKFILL", False)
 
 
@@ -235,6 +250,45 @@ def _positive_int_env(name: str, default: int) -> int:
     except ValueError:
         return default
     return value if value > 0 else default
+
+
+def resolve_qdrant_upsert_batch() -> int:
+    """Return upsert batch size (``RAG_QDRANT_UPSERT_BATCH``, default 128)."""
+    return _positive_int_env("RAG_QDRANT_UPSERT_BATCH", DEFAULT_UPSERT_BATCH)
+
+
+def upsert_points_batched(
+    client: QdrantClient,
+    *,
+    collection_name: str,
+    points: Sequence[Any],
+    wait: bool = True,
+    batch_size: int | None = None,
+) -> int:
+    """Upsert ``points`` in batches with ``wait=True`` by default.
+
+    ``batch_size`` defaults to ``RAG_QDRANT_UPSERT_BATCH`` (128). Empty
+    ``points`` is a no-op. Returns the number of points written.
+    """
+    if not points:
+        return 0
+    if batch_size is None:
+        size = resolve_qdrant_upsert_batch()
+    else:
+        size = int(batch_size)
+    if size < 1:
+        size = DEFAULT_UPSERT_BATCH
+    written = 0
+    sequence = list(points)
+    for start in range(0, len(sequence), size):
+        chunk = sequence[start : start + size]
+        client.upsert(
+            collection_name=collection_name,
+            points=chunk,
+            wait=wait,
+        )
+        written += len(chunk)
+    return written
 
 
 def resolve_scan_batch() -> int:

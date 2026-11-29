@@ -21,6 +21,7 @@ from rag.payloads import (
 )
 from rag.pdf_figures import BuiltFigure, iterate_figure_records
 from rag.provenance_meta import inherit_provenance_for_extracted
+from rag.qdrant_backend import upsert_points_batched
 from rag.qdrant_scan import iter_scrolled_points
 from rag.storage import RagStorage
 from rag.vectorstore import (
@@ -206,7 +207,12 @@ def upsert_figure_batch(
                     payload=payload,
                 )
             )
-        qdrant.upsert(collection_name=collection_name, points=points)
+        upsert_points_batched(
+            qdrant,
+            collection_name=collection_name,
+            points=points,
+            wait=True,
+        )
         upserted += len(points)
     return upserted
 
@@ -383,7 +389,8 @@ def verify_image_record(
         text_vector = get_ingest_embeddings([text])[0]
     vectors = dict(point.vector or {}) if isinstance(point.vector, dict) else {}
     image_vector = vectors.get("image_vector")
-    qdrant.upsert(
+    upsert_points_batched(
+        qdrant,
         collection_name=collection_name,
         points=[
             PointStruct(

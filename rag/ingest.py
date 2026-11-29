@@ -15,6 +15,7 @@ from rag.document_patch import write_verification_payload
 from rag.embeddings import get_ingest_embeddings
 from rag.figure_index import index_pdf_figures, reindex_figures_for_doc
 from rag.image_embed import embed_image_paths, image_embedding_enabled
+from rag.ingest_lock import ingest_slot
 from rag.logging_setup import get_logger
 from rag.ocr import build_content_summary, ocr_image_file
 from rag.payloads import build_chunk_payload, build_image_payload
@@ -25,6 +26,7 @@ from rag.provenance_meta import (
     inherit_provenance_for_extracted,
     merge_ingest_metadata,
 )
+from rag.qdrant_backend import upsert_points_batched
 from rag.storage import DocumentMeta, ImageMeta, RagStorage
 from rag.vectorstore import build_named_vector
 from rag.verification_meta import chunk_payload_fields
@@ -161,239 +163,248 @@ def ingest_bytes(
     reprocess_figures: bool = False,
     metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Persist, process, and index a document from raw bytes."""
-    if not filename:
-        raise ValueError("filename is required")
-    if not is_supported_filename(filename):
-        raise ValueError(
-            "Only PDF, TXT, Markdown, JSON, and GeoJSON files are supported."
+    """Persist, process, and index a document from raw bytes.
+
+    Holds the process-wide ingest slot (``RAG_INGEST_CONCURRENCY``).
+    """
+    with ingest_slot():
+        if not filename:
+            raise ValueError("filename is required")
+        if not is_supported_filename(filename):
+            raise ValueError(
+                "Only PDF, TXT, Markdown, JSON, and GeoJSON files are supported."
+            )
+
+        digest = content_sha256(data)
+        verification_fields, truncated = merge_ingest_metadata(
+            metadata, apply_verification_defaults=True
         )
+        chunk_fields = chunk_payload_fields(verification_fields)
+        figure_fields = figure_extra_from_document(verification_fields)
+        if skip_duplicate:
+            existing = storage.find_by_sha256(digest)
+            if existing is not None:
+                reused = {
+                    "status": "exists",
+                    "doc_id": existing.doc_id,
+                    "filename": existing.filename,
+                    "chunks_indexed": existing.chunk_count,
+                    "sha256": existing.sha256,
+                    "reused": True,
+                }
+                if source_url:
+                    reused["source_url"] = source_url
+                needs_figures = (
+                    reprocess_figures
+                    or existing.figure_index_version < FIGURE_INDEX_VERSION
+                )
+                if (
+                    needs_figures
+                    and _is_pdf_filename(existing.filename)
+                    and figure_index_enabled()
+                ):
+                    try:
+                        result = reindex_figures_for_doc(
+                            storage=storage,
+                            qdrant=qdrant,
+                            collection_name=collection_name,
+                            doc_id=existing.doc_id,
+                            force=reprocess_figures,
+                        )
+                        reused["figures_reindexed"] = result.get("figures_reindexed", 0)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "Figure reindex on duplicate failed doc_id=%s: %s",
+                            existing.doc_id,
+                            exc,
+                        )
+                logger.info(
+                    "Ingest reused existing doc_id=%s filename=%s chunks=%s",
+                    existing.doc_id,
+                    existing.filename,
+                    existing.chunk_count,
+                )
+                return reused
 
-    digest = content_sha256(data)
-    verification_fields, truncated = merge_ingest_metadata(
-        metadata, apply_verification_defaults=True
-    )
-    chunk_fields = chunk_payload_fields(verification_fields)
-    figure_fields = figure_extra_from_document(verification_fields)
-    if skip_duplicate:
-        existing = storage.find_by_sha256(digest)
-        if existing is not None:
-            reused = {
-                "status": "exists",
-                "doc_id": existing.doc_id,
-                "filename": existing.filename,
-                "chunks_indexed": existing.chunk_count,
-                "sha256": existing.sha256,
-                "reused": True,
-            }
-            if source_url:
-                reused["source_url"] = source_url
-            needs_figures = (
-                reprocess_figures
-                or existing.figure_index_version < FIGURE_INDEX_VERSION
-            )
-            if (
-                needs_figures
-                and _is_pdf_filename(existing.filename)
-                and figure_index_enabled()
-            ):
-                try:
-                    result = reindex_figures_for_doc(
-                        storage=storage,
-                        qdrant=qdrant,
-                        collection_name=collection_name,
-                        doc_id=existing.doc_id,
-                        force=reprocess_figures,
-                    )
-                    reused["figures_reindexed"] = result.get("figures_reindexed", 0)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Figure reindex on duplicate failed doc_id=%s: %s",
-                        existing.doc_id,
-                        exc,
-                    )
-            logger.info(
-                "Ingest reused existing doc_id=%s filename=%s chunks=%s",
-                existing.doc_id,
-                existing.filename,
-                existing.chunk_count,
-            )
-            return reused
-
-    doc_id = str(uuid.uuid4())
-    logger.info(
-        "Ingesting filename=%s bytes=%s source_url=%s doc_id=%s",
-        filename,
-        len(data),
-        source_url,
-        doc_id,
-    )
-    storage.save_original(doc_id, filename, data)
-    fulltext, chunks = process_document(filename, data)
-    mime = guess_mime(filename)
-    skip_page_xrefs: set[tuple[int, int]] = set()
-    figures_indexed = 0
-    images: list[ImageMeta] = []
-    if _is_pdf_filename(filename) and figure_index_enabled():
-        try:
-            figures_indexed, skip_page_xrefs = index_pdf_figures(
-                storage=storage,
-                qdrant=qdrant,
-                collection_name=collection_name,
-                doc_id=doc_id,
-                parent_document=filename,
-                doc_sha256=digest,
-                pdf_bytes=data,
-                chunks=chunks,
-                preserve_existing=False,
-                document_provenance=verification_fields,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Figure indexing failed doc_id=%s: %s", doc_id, exc)
-    if _is_pdf_filename(filename):
-        images = _process_pdf_images(
-            storage=storage,
-            doc_id=doc_id,
-            data=data,
-            skip_page_xrefs=skip_page_xrefs,
+        doc_id = str(uuid.uuid4())
+        logger.info(
+            "Ingesting filename=%s bytes=%s source_url=%s doc_id=%s",
+            filename,
+            len(data),
+            source_url,
+            doc_id,
         )
-
-    meta = storage.write_processed(
-        doc_id=doc_id,
-        filename=filename,
-        mime=mime,
-        sha256=digest,
-        fulltext=fulltext,
-        chunks=chunks,
-        images=images,
-        status="ready",
-    )
-    meta.extra = {**meta.extra, **verification_fields}
-    storage.write_meta(meta)
-    if figures_indexed:
-        meta.figure_index_version = FIGURE_INDEX_VERSION
-        meta.figures_count = figures_indexed
-        meta.figures_status = "done"
-        storage.write_meta(meta)
-
-    texts = [str(chunk["text"]) for chunk in chunks]
-    image_summaries: list[tuple[ImageMeta, str]] = []
-    for img in images:
-        if img.ocr_text:
-            image_summaries.append(
-                (img, build_content_summary(img.page_number, img.ocr_text))
-            )
-
-    embed_inputs = texts + [summary for _, summary in image_summaries]
-    if embed_fn is not None:
-        vectors = [embed_fn(text) for text in embed_inputs]
-    else:
-        vectors = get_ingest_embeddings(embed_inputs) if embed_inputs else []
-
-    chunk_vectors = vectors[: len(texts)]
-    image_text_vectors = vectors[len(texts) :]
-    visual_vectors = _embed_pdf_images(storage, doc_id, images)
-
-    points: list[PointStruct] = []
-    for chunk, text, vector in zip(chunks, texts, chunk_vectors, strict=True):
-        page_number = int(chunk.get("page", 0))
-        points.append(
-            PointStruct(
-                id=stable_point_id(doc_id, int(chunk["index"])),
-                vector=build_named_vector(text_vector=vector),
-                payload=build_chunk_payload(
+        storage.save_original(doc_id, filename, data)
+        fulltext, chunks = process_document(filename, data)
+        mime = guess_mime(filename)
+        skip_page_xrefs: set[tuple[int, int]] = set()
+        figures_indexed = 0
+        images: list[ImageMeta] = []
+        if _is_pdf_filename(filename) and figure_index_enabled():
+            try:
+                figures_indexed, skip_page_xrefs = index_pdf_figures(
+                    storage=storage,
+                    qdrant=qdrant,
+                    collection_name=collection_name,
                     doc_id=doc_id,
                     parent_document=filename,
-                    page_number=page_number,
                     doc_sha256=digest,
-                    text=text,
-                    chunk_index=int(chunk["index"]),
-                    source_url=source_url,
-                    extra_payload=chunk_fields,
-                ),
-            )
-        )
-
-    indexed_images = 0
-    for (img, summary), text_vector in zip(
-        image_summaries, image_text_vectors, strict=True
-    ):
-        img_prov = inherit_provenance_for_extracted(
-            verification_fields,
-            image_sha256=img.sha256,
-            content_type="image",
-            modifications="extracted from PDF",
-        )
-        points.append(
-            _image_point(
+                    pdf_bytes=data,
+                    chunks=chunks,
+                    preserve_existing=False,
+                    document_provenance=verification_fields,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Figure indexing failed doc_id=%s: %s", doc_id, exc)
+        if _is_pdf_filename(filename):
+            images = _process_pdf_images(
+                storage=storage,
                 doc_id=doc_id,
-                filename=filename,
-                img=img,
-                summary=summary,
-                extra_payload={**figure_fields, **img_prov},
-                text_vector=text_vector,
-                image_vector=visual_vectors.get(img.image_id),
+                data=data,
+                skip_page_xrefs=skip_page_xrefs,
             )
-        )
-        indexed_images += 1
 
-    ocr_image_ids = {img.image_id for img, _ in image_summaries}
-    for img in images:
-        if img.image_id in ocr_image_ids:
-            continue
-        image_vector = visual_vectors.get(img.image_id)
-        if image_vector is None:
-            continue
-        img_prov = inherit_provenance_for_extracted(
-            verification_fields,
-            image_sha256=img.sha256,
-            content_type="image",
-            modifications="extracted from PDF",
+        meta = storage.write_processed(
+            doc_id=doc_id,
+            filename=filename,
+            mime=mime,
+            sha256=digest,
+            fulltext=fulltext,
+            chunks=chunks,
+            images=images,
+            status="ready",
         )
-        points.append(
-            _image_point(
-                doc_id=doc_id,
-                filename=filename,
-                img=img,
-                summary=build_content_summary(img.page_number, img.ocr_text or ""),
-                extra_payload={**figure_fields, **img_prov},
-                image_vector=image_vector,
+        meta.extra = {**meta.extra, **verification_fields}
+        storage.write_meta(meta)
+        if figures_indexed:
+            meta.figure_index_version = FIGURE_INDEX_VERSION
+            meta.figures_count = figures_indexed
+            meta.figures_status = "done"
+            storage.write_meta(meta)
+
+        texts = [str(chunk["text"]) for chunk in chunks]
+        image_summaries: list[tuple[ImageMeta, str]] = []
+        for img in images:
+            if img.ocr_text:
+                image_summaries.append(
+                    (img, build_content_summary(img.page_number, img.ocr_text))
+                )
+
+        embed_inputs = texts + [summary for _, summary in image_summaries]
+        if embed_fn is not None:
+            vectors = [embed_fn(text) for text in embed_inputs]
+        else:
+            vectors = get_ingest_embeddings(embed_inputs) if embed_inputs else []
+
+        chunk_vectors = vectors[: len(texts)]
+        image_text_vectors = vectors[len(texts) :]
+        visual_vectors = _embed_pdf_images(storage, doc_id, images)
+
+        points: list[PointStruct] = []
+        for chunk, text, vector in zip(chunks, texts, chunk_vectors, strict=True):
+            page_number = int(chunk.get("page", 0))
+            points.append(
+                PointStruct(
+                    id=stable_point_id(doc_id, int(chunk["index"])),
+                    vector=build_named_vector(text_vector=vector),
+                    payload=build_chunk_payload(
+                        doc_id=doc_id,
+                        parent_document=filename,
+                        page_number=page_number,
+                        doc_sha256=digest,
+                        text=text,
+                        chunk_index=int(chunk["index"]),
+                        source_url=source_url,
+                        extra_payload=chunk_fields,
+                    ),
+                )
             )
+
+        indexed_images = 0
+        for (img, summary), text_vector in zip(
+            image_summaries, image_text_vectors, strict=True
+        ):
+            img_prov = inherit_provenance_for_extracted(
+                verification_fields,
+                image_sha256=img.sha256,
+                content_type="image",
+                modifications="extracted from PDF",
+            )
+            points.append(
+                _image_point(
+                    doc_id=doc_id,
+                    filename=filename,
+                    img=img,
+                    summary=summary,
+                    extra_payload={**figure_fields, **img_prov},
+                    text_vector=text_vector,
+                    image_vector=visual_vectors.get(img.image_id),
+                )
+            )
+            indexed_images += 1
+
+        ocr_image_ids = {img.image_id for img, _ in image_summaries}
+        for img in images:
+            if img.image_id in ocr_image_ids:
+                continue
+            image_vector = visual_vectors.get(img.image_id)
+            if image_vector is None:
+                continue
+            img_prov = inherit_provenance_for_extracted(
+                verification_fields,
+                image_sha256=img.sha256,
+                content_type="image",
+                modifications="extracted from PDF",
+            )
+            points.append(
+                _image_point(
+                    doc_id=doc_id,
+                    filename=filename,
+                    img=img,
+                    summary=build_content_summary(img.page_number, img.ocr_text or ""),
+                    extra_payload={**figure_fields, **img_prov},
+                    image_vector=image_vector,
+                )
+            )
+            indexed_images += 1
+
+        if points:
+            upsert_points_batched(
+                qdrant,
+                collection_name=collection_name,
+                points=points,
+                wait=True,
+            )
+        write_verification_payload(
+            qdrant,
+            collection_name=collection_name,
+            doc_id=doc_id,
+            fields=verification_fields,
         )
-        indexed_images += 1
 
-    if points:
-        qdrant.upsert(collection_name=collection_name, points=points)
-    write_verification_payload(
-        qdrant,
-        collection_name=collection_name,
-        doc_id=doc_id,
-        fields=verification_fields,
-    )
-
-    result = {
-        "status": "Success",
-        "doc_id": meta.doc_id,
-        "filename": meta.filename,
-        "chunks_indexed": meta.chunk_count,
-        "images_indexed": indexed_images,
-        "images_extracted": len(images),
-        "figures_indexed": figures_indexed,
-        "figure_index_version": meta.figure_index_version,
-        "sha256": meta.sha256,
-        "reused": False,
-        "truncated": truncated,
-    }
-    if source_url:
-        result["source_url"] = source_url
-    logger.info(
-        "Ingest complete doc_id=%s filename=%s chunks_indexed=%s images_indexed=%s",
-        meta.doc_id,
-        meta.filename,
-        meta.chunk_count,
-        indexed_images,
-    )
-    return result
+        result = {
+            "status": "Success",
+            "doc_id": meta.doc_id,
+            "filename": meta.filename,
+            "chunks_indexed": meta.chunk_count,
+            "images_indexed": indexed_images,
+            "images_extracted": len(images),
+            "figures_indexed": figures_indexed,
+            "figure_index_version": meta.figure_index_version,
+            "sha256": meta.sha256,
+            "reused": False,
+            "truncated": truncated,
+        }
+        if source_url:
+            result["source_url"] = source_url
+        logger.info(
+            "Ingest complete doc_id=%s filename=%s chunks_indexed=%s images_indexed=%s",
+            meta.doc_id,
+            meta.filename,
+            meta.chunk_count,
+            indexed_images,
+        )
+        return result
 
 
 def meta_to_public(meta: DocumentMeta) -> dict[str, Any]:

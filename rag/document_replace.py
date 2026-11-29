@@ -57,6 +57,7 @@ from rag.processing import (
     TEXT_EXTENSIONS,
     process_document,
 )
+from rag.qdrant_backend import upsert_points_batched
 from rag.qdrant_scan import iter_scrolled_points
 from rag.storage import DocumentMeta, RagStorage, utc_now_iso
 from rag.vectorstore import build_named_vector
@@ -836,7 +837,12 @@ def _replace_document_content(
                 )
             )
         if points:
-            qdrant.upsert(collection_name=collection_name, points=points, wait=True)
+            upsert_points_batched(
+                qdrant,
+                collection_name=collection_name,
+                points=points,
+                wait=True,
+            )
         _commit_processed(
             storage,
             meta=meta,
