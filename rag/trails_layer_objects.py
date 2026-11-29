@@ -1118,6 +1118,24 @@ def _collect_ops_for_docs(
     return _filter_unchanged(ops, acks)
 
 
+def _maybe_attach_caption_translations(*, forwarded_count: int) -> dict[str, Any] | None:
+    """Invoke opt-in Trails translations POST; never raises."""
+    try:
+        from rag.trails_caption_translations import (
+            maybe_trigger_caption_translations_after_ingest,
+        )
+
+        return maybe_trigger_caption_translations_after_ingest(
+            forwarded_count=forwarded_count,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Trails caption translations hook crashed: %s",
+            _safe_error_text(exc),
+        )
+        return None
+
+
 def maybe_forward_layer_objects(
     storage: RagStorage,
     *,
@@ -1189,7 +1207,7 @@ def maybe_forward_layer_objects(
                 retry_bodies,
                 error="retry_after_partial_or_unknown_status",
             )
-        return {
+        outcome = {
             "enabled": True,
             "ok": not retry_bodies,
             "forwarded": len(acked),
@@ -1198,6 +1216,10 @@ def maybe_forward_layer_objects(
             "statuses": posted.get("statuses") or {},
             "drain": drain,
         }
+        translations = _maybe_attach_caption_translations(forwarded_count=len(acked))
+        if translations is not None:
+            outcome["trails_translations"] = translations
+        return outcome
     except Exception as exc:  # noqa: BLE001
         error = _safe_error_text(exc)
         queued = enqueue_objects_outbox(outbox_path, ops, error=error)

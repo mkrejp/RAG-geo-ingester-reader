@@ -274,6 +274,24 @@ def trails_layer_objects_brno_commons_gate_enabled() -> bool:
     return raw in _TRUTHY
 
 
+def trails_translate_after_ingest_enabled() -> bool:
+    """Opt-in: after ``/catalog/objects`` ack, POST ``/catalog/objects/translations``.
+
+    ``TRAILS_TRANSLATE_AFTER_INGEST`` defaults off. Does not enable Novita in RAG.
+    """
+    raw = (os.getenv("TRAILS_TRANSLATE_AFTER_INGEST") or "").strip().lower()
+    return raw in _TRUTHY
+
+
+def trails_translate_allow_production_enabled() -> bool:
+    """When set with ``TRAILS_TRANSLATE_AFTER_INGEST``, send non-dry-run to Trails.
+
+    ``TRAILS_TRANSLATE_ALLOW_PRODUCTION`` defaults off (Trails $5 cap still applies).
+    """
+    raw = (os.getenv("TRAILS_TRANSLATE_ALLOW_PRODUCTION") or "").strip().lower()
+    return raw in _TRUTHY
+
+
 def resolve_mcp_token() -> str | None:
     """Bearer token for ``/mcp`` writes and embedding REST routes.
 
