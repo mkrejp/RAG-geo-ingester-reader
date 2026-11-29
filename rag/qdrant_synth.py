@@ -22,6 +22,7 @@ from rag.qdrant_backend import (
     make_qdrant_server_client,
     resolve_qdrant_hnsw_ef,
     resolve_qdrant_url,
+    upsert_points_batched,
 )
 from rag.vectorstore import TEXT_VECTOR_NAME
 
@@ -217,12 +218,22 @@ def upsert_synth_points(
             )
         )
         if len(batch) >= batch_size:
-            client.upsert(collection_name=collection, points=batch, wait=True)
-            written += len(batch)
+            written += upsert_points_batched(
+                client,
+                collection_name=collection,
+                points=batch,
+                wait=True,
+                batch_size=batch_size,
+            )
             batch = []
     if batch:
-        client.upsert(collection_name=collection, points=batch, wait=True)
-        written += len(batch)
+        written += upsert_points_batched(
+            client,
+            collection_name=collection,
+            points=batch,
+            wait=True,
+            batch_size=batch_size,
+        )
     return written
 
 

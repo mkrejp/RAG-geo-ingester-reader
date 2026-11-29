@@ -32,6 +32,7 @@ from rag.qdrant_backend import (
     normalize_named_vectors,
     qdrant_mode_is_server,
     resolve_qdrant_server_dir,
+    upsert_points_batched,
 )
 from rag.qdrant_scan import iter_scrolled_points
 from rag.vectorstore import (
@@ -368,13 +369,12 @@ def upsert_point_records(
             _point_struct_from_record(client, record, collection_name=collection_name)
             for record in collection_records
         ]
-        # Batch upserts to keep memory bounded for large docs.
-        batch_size = 64
-        for start in range(0, len(points), batch_size):
-            end = start + batch_size
-            chunk = points[start:end]
-            client.upsert(collection_name=collection_name, points=chunk, wait=True)
-            written += len(chunk)
+        written += upsert_points_batched(
+            client,
+            collection_name=collection_name,
+            points=points,
+            wait=True,
+        )
     return written
 
 

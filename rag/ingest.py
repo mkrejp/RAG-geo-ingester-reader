@@ -15,6 +15,7 @@ from rag.document_patch import write_verification_payload
 from rag.embeddings import get_ingest_embeddings
 from rag.figure_index import index_pdf_figures, reindex_figures_for_doc
 from rag.image_embed import embed_image_paths, image_embedding_enabled
+from rag.ingest_lock import ingest_slot
 from rag.logging_setup import get_logger
 from rag.ocr import build_content_summary, ocr_image_file
 from rag.payloads import build_chunk_payload, build_image_payload
@@ -25,6 +26,7 @@ from rag.provenance_meta import (
     inherit_provenance_for_extracted,
     merge_ingest_metadata,
 )
+from rag.qdrant_backend import upsert_points_batched
 from rag.storage import DocumentMeta, ImageMeta, RagStorage
 from rag.vectorstore import build_named_vector
 from rag.verification_meta import chunk_payload_fields
@@ -161,7 +163,39 @@ def ingest_bytes(
     reprocess_figures: bool = False,
     metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Persist, process, and index a document from raw bytes."""
+    """Persist, process, and index a document from raw bytes.
+
+    Holds the process-wide ingest slot (``RAG_INGEST_CONCURRENCY``).
+    """
+    with ingest_slot():
+        return _ingest_bytes_unlocked(
+            storage=storage,
+            qdrant=qdrant,
+            collection_name=collection_name,
+            filename=filename,
+            data=data,
+            embed_fn=embed_fn,
+            skip_duplicate=skip_duplicate,
+            source_url=source_url,
+            reprocess_figures=reprocess_figures,
+            metadata=metadata,
+        )
+
+
+def _ingest_bytes_unlocked(
+    *,
+    storage: RagStorage,
+    qdrant: QdrantClient,
+    collection_name: str,
+    filename: str,
+    data: bytes,
+    embed_fn: EmbedFn | None = None,
+    skip_duplicate: bool = True,
+    source_url: str | None = None,
+    reprocess_figures: bool = False,
+    metadata: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Ingest implementation; caller holds ``ingest_slot``."""
     if not filename:
         raise ValueError("filename is required")
     if not is_supported_filename(filename):
@@ -363,7 +397,12 @@ def ingest_bytes(
         indexed_images += 1
 
     if points:
-        qdrant.upsert(collection_name=collection_name, points=points)
+        upsert_points_batched(
+            qdrant,
+            collection_name=collection_name,
+            points=points,
+            wait=True,
+        )
     write_verification_payload(
         qdrant,
         collection_name=collection_name,
