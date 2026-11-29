@@ -65,3 +65,19 @@ jobs:
           file: ./Dockerfile.reader
           push: false
           tags: rag-reader:ci
+
+  build-ingester:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build ingester image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.ingester
+          push: false
+          tags: rag-ingester:ci
