@@ -679,7 +679,7 @@ There is no `.env` file, `.env.example`, or secret manager integration in the re
 | Artifact | `CMD` | Notes |
 | --- | --- | --- |
 | `Dockerfile` | `python main.py` | `ENV APP_MODE=all`; Tesseract + FastEmbed |
-| `Dockerfile.reader` | `/app/deploy/reader-start.sh` | No Tesseract/FastEmbed; copies `qdrant/qdrant:v1.20.0`; `QDRANT_MODE=embedded` by default; `EMBEDDING_PROVIDER_QUERY=novita` |
+| `Dockerfile.reader` | `/app/deploy/reader-start.sh` | No Tesseract/FastEmbed; copies `qdrant/qdrant:v1.20.0`; `deploy/install-qdrant-runtime.sh` installs every `ldd` runtime lib and fails on `not found`; `QDRANT_MODE=embedded` by default; `EMBEDDING_PROVIDER_QUERY=novita` |
 | `Dockerfile.ingester` | `python ingester_main.py` | Tesseract + FastEmbed; Novita ingest/query defaults |
 
 Split deploy: [SPLIT_DEPLOY.md](./SPLIT_DEPLOY.md), [deploy/railway/README.md](../deploy/railway/README.md), [deploy/vps/docker-compose.yml](../deploy/vps/docker-compose.yml).

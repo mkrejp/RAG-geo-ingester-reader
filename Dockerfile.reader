@@ -5,16 +5,13 @@ FROM python:3.11-slim-bookworm
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 COPY --from=qdrant-bin /qdrant/qdrant /usr/local/bin/qdrant
+COPY deploy/install-qdrant-runtime.sh /tmp/install-qdrant-runtime.sh
 
 WORKDIR /app
 
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    libunwind8 \
-    && rm -rf /var/lib/apt/lists/*
-
-RUN qdrant --version
+RUN chmod +x /tmp/install-qdrant-runtime.sh \
+    && /tmp/install-qdrant-runtime.sh /usr/local/bin/qdrant
 
 # No fastembed / tesseract — reader defaults to Novita query embeddings.
 RUN uv pip install --system \
@@ -33,7 +30,7 @@ COPY main.py reader_main.py ingester_main.py ./
 COPY rag ./rag
 COPY static ./static
 COPY scripts ./scripts
-COPY deploy/reader-start.sh deploy/qdrant-reader.yaml ./deploy/
+COPY deploy/reader-start.sh deploy/qdrant-reader.yaml deploy/install-qdrant-runtime.sh ./deploy/
 
 RUN chmod +x /app/deploy/reader-start.sh
 

@@ -172,7 +172,11 @@ Keep `scripts/rag-publish.py` + `scripts/rag-apply-release.sh` for disaster reco
 - Routine deltas: live push (above) or CLI JSONL (`--stage-qdrant`). Upserts must resend every named vector present on the point (omitted named vector ⇒ nulled).
 - Lock: second opener gets `RuntimeError` … already accessed…; lockfile `{qdrant_dir}/.lock`. Live push avoids a second opener by reusing the reader's client.
 
-**Optional Qdrant server (reader, mmap):** default remains `QDRANT_MODE=embedded` so a merge does not change behaviour. Set `QDRANT_MODE=server` to run `qdrant/qdrant:v1.20.0` on `127.0.0.1` inside the reader container (`deploy/qdrant-reader.yaml`, `deploy/reader-start.sh`). Vectors, HNSW, payload, and payload indexes are mmap'd (`on_disk` / `memory=cold`).
+**Optional Qdrant server (reader, mmap):** default remains `QDRANT_MODE=embedded` so a merge does not change behaviour. Set `QDRANT_MODE=server` to run `qdrant/qdrant:v1.20.0` on `127.0.0.1` inside the reader container (`deploy/qdrant-reader.yaml`, `deploy/reader-start.sh`).
+
+`Dockerfile.reader` copies the binary and runs `deploy/install-qdrant-runtime.sh`. That script `ldd`s `/usr/local/bin/qdrant`, installs every missing Debian runtime package, and fails the build on any remaining `not found`.
+
+Vectors, HNSW, payload, and payload indexes are mmap'd (`on_disk` / `memory=cold`).
 
 Process keys verified against v1.20 `config.yaml`:
 
