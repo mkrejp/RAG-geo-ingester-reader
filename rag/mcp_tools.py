@@ -53,6 +53,7 @@ from rag.image_visibility import (
     resolve_image_provenance,
 )
 from rag.ingest import ingest_bytes
+from rag.ingest_lock import IngestBusyError, ingest_busy_body
 from rag.logging_setup import get_logger
 from rag.node_info import mcp_write_blocked_message
 from rag.page_ids import format_page_image_id
@@ -264,6 +265,16 @@ def _run_mcp_tool(
             error=None if ok else result,
         )
         return result
+    except IngestBusyError as exc:
+        payload = json.dumps(ingest_busy_body(exc), ensure_ascii=False)
+        _record_mcp(
+            tool=tool,
+            ok=False,
+            request_chars=request_chars,
+            response_chars=len(payload),
+            error=payload,
+        )
+        return payload
     except Exception as exc:  # noqa: BLE001 - return tool-visible error text
         message = f"Error executing {tool}: {exc}"
         _record_mcp(
@@ -704,6 +715,8 @@ def register_mcp_tools(
                 )
                 _merge_mutate_hooks(result, storage, qdrant)
                 return json.dumps(result, ensure_ascii=False)
+            except IngestBusyError:
+                raise
             except Exception as exc:  # noqa: BLE001 - return tool-visible error text
                 return f"Error ingesting text: {exc}"
 

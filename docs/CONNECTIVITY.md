@@ -456,7 +456,9 @@ Error mapping:
 
 - Missing key or unexpected dimension: `ValueError`. HTTP `_ingest_upload` maps **any** `ValueError` to **HTTP 400**.
 - Other embedding failures (`requests.HTTPError`, JSON/KeyError): HTTP **500** `"Ingest failed: ..."`.
-- MCP `search_domain_knowledge` / `ingest_text` / `search_images`: any exception → tool result string.
+- HTTP ingest slot full: **429** with `Retry-After` and JSON `detail.error=ingest_busy` (`RAG_INGEST_WAIT_SEC` default 30s).
+- MCP `search_domain_knowledge` / `search_images`: any exception → tool result string.
+- MCP `ingest_text` when the ingest slot is full: structured JSON `{error: ingest_busy, retry_after}`; other ingest exceptions stay `"Error ingesting text: ..."`.
 - MCP `chat_helper`: retrieve failures return `"Error executing chat_helper: retrieve_failed"` (no exception text). Rerank/chat HTTP failures stay inside the JSON envelope as coarse `rerank.status` / `chat.status` codes.
 
 ### Data sent to Novita (privacy)

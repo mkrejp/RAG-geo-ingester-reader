@@ -64,7 +64,7 @@ from rag.image_visibility import (
     resolve_image_provenance,
 )
 from rag.ingest import ingest_bytes, meta_to_public
-from rag.ingest_lock import IngestBusyError, ingest_busy
+from rag.ingest_lock import IngestBusyError, ingest_busy, ingest_busy_body
 from rag.logging_setup import get_logger
 from rag.nim import nvidia_nim_status
 from rag.node_info import node_info_payload
@@ -465,8 +465,8 @@ def _ingest_upload(
     except IngestBusyError as exc:
         raise HTTPException(
             status_code=429,
-            detail=str(exc) or "ingest busy",
-            headers={"Retry-After": "5"},
+            detail=ingest_busy_body(exc),
+            headers={"Retry-After": str(exc.retry_after)},
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
