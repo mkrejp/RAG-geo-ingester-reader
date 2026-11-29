@@ -335,13 +335,12 @@ def test_embedded_synth_1x_2x_5x(tmp_path: Path) -> None:
         client.close()
 
 
-def test_health_reports_backend_and_warm(
+def _health_payload(
     rag_root: Path,
     accnt_root: Path,
     fake_embed: Callable[[str], list[float]],
-) -> None:
-    """``GET /health`` includes qdrant backend and warm flags in embedded mode."""
-    reset_scan_cap_hits()
+) -> dict[str, object]:
+    """Return a 200 ``/health`` JSON body from a fresh embedded app."""
     with patched_embeddings(fake_embed):
         from rag.app import create_app
 
@@ -349,7 +348,19 @@ def test_health_reports_backend_and_warm(
         with TestClient(app, headers=AUTH_HEADERS) as client:
             response = client.get("/health")
     assert response.status_code == 200
-    body = response.json()
+    payload = response.json()
+    assert isinstance(payload, dict)
+    return payload
+
+
+def test_health_reports_backend_and_warm(
+    rag_root: Path,
+    accnt_root: Path,
+    fake_embed: Callable[[str], list[float]],
+) -> None:
+    """``GET /health`` includes qdrant backend and warm flags in embedded mode."""
+    reset_scan_cap_hits()
+    body = _health_payload(rag_root, accnt_root, fake_embed)
     assert body["qdrant_backend"] == "embedded"
     assert body["qdrant_ready"] is True
     assert body["warm"] is True
@@ -388,17 +399,12 @@ def test_health_exposes_scan_cap_hit(
     reset_scan_cap_hits()
     record_scan_cap_hit(COLLECTION_NAME, cap=2, yielded=2)
     try:
-        with patched_embeddings(fake_embed):
-            from rag.app import create_app
-
-            app = create_app(str(rag_root), accnt_data_root=str(accnt_root))
-            with TestClient(app, headers=AUTH_HEADERS) as client:
-                response = client.get("/health")
-        assert response.status_code == 200
-        body = response.json()
+        body = _health_payload(rag_root, accnt_root, fake_embed)
         assert body["scan_capped"] is True
         assert body["scan_cap_hits"] == 1
-        assert COLLECTION_NAME in body["scan_cap_collections"]
+        collections = body["scan_cap_collections"]
+        assert isinstance(collections, list)
+        assert COLLECTION_NAME in collections
     finally:
         reset_scan_cap_hits()
 
