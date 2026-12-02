@@ -64,6 +64,7 @@ from rag.image_visibility import (
     resolve_image_provenance,
 )
 from rag.ingest import ingest_bytes, meta_to_public
+from rag.ingest_lock import IngestBusyError, ingest_busy
 from rag.logging_setup import get_logger
 from rag.nim import nvidia_nim_status
 from rag.node_info import node_info_payload
@@ -461,6 +462,12 @@ def _ingest_upload(
                 source_url=source_url,
                 metadata=metadata,
             )
+    except IngestBusyError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=str(exc) or "ingest busy",
+            headers={"Retry-After": "5"},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - surface ingest failures to clients
@@ -539,6 +546,7 @@ def health(request: Request) -> dict[str, object] | JSONResponse:
             "qdrant_backend": qdrant_backend,
             "qdrant_ready": qdrant_ready,
             "warm": qdrant_warm,
+            "ingest_busy": ingest_busy(),
             **scan_cap_hit_stats(),
             "sync_enabled": sync_api_enabled(),
             "sync_push_on_ingest": sync_push_on_ingest_enabled(),

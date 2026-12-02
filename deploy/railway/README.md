@@ -6,8 +6,8 @@ Typical split:
 
 | Service | Image / start | Domain |
 | --- | --- | --- |
-| Ingester | `Dockerfile.ingester` → `python ingester_main.py` | `art-nouveau-rag-ingest.animarium.ai` |
-| Reader (optional on Railway) | `Dockerfile.reader` → `python reader_main.py` | custom domain |
+| Ingester | `Dockerfile.ingester` → `/app/deploy/node-start.sh` | `art-nouveau-rag-ingest.animarium.ai` |
+| Reader (optional on Railway) | `Dockerfile.reader` → `/app/deploy/reader-start.sh` | custom domain |
 
 ## Required variables
 

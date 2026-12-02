@@ -26,6 +26,7 @@ from rag.qdrant_backend import (
     locality_links_collection_kwargs,
     make_qdrant_server_client,
     normalize_named_vectors,
+    upsert_points_batched,
 )
 from rag.qdrant_local_store import (
     count_embedded_collection_points,
@@ -219,16 +220,26 @@ def upsert_records(
         if len(chunk) >= batch_size:
             if not client.collection_exists(collection):
                 raise RuntimeError(f"missing Qdrant collection: {collection}")
-            client.upsert(collection_name=collection, points=chunk, wait=True)
-            written += len(chunk)
+            written += upsert_points_batched(
+                client,
+                collection_name=collection,
+                points=chunk,
+                wait=True,
+                batch_size=batch_size,
+            )
             buckets[collection] = []
     for collection, chunk in buckets.items():
         if not chunk:
             continue
         if not client.collection_exists(collection):
             raise RuntimeError(f"missing Qdrant collection: {collection}")
-        client.upsert(collection_name=collection, points=chunk, wait=True)
-        written += len(chunk)
+        written += upsert_points_batched(
+            client,
+            collection_name=collection,
+            points=chunk,
+            wait=True,
+            batch_size=batch_size,
+        )
     return written
 
 

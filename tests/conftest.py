@@ -47,6 +47,16 @@ def patched_embeddings(
 
 
 @pytest.fixture(autouse=True)
+def _reset_ingest_gate() -> Iterator[None]:
+    """Keep the process-wide ingest semaphore isolated across tests."""
+    from rag.ingest_lock import reset_ingest_gate
+
+    reset_ingest_gate()
+    yield
+    reset_ingest_gate()
+
+
+@pytest.fixture(autouse=True)
 def _mcp_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """Configure the bearer token for /mcp and embedding routes."""
     monkeypatch.setenv("MCP_API_TOKEN", TEST_MCP_TOKEN)

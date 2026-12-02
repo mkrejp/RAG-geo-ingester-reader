@@ -25,7 +25,7 @@ The service is a single-process **FastAPI + FastMCP** application per container.
 Human/agent coordination (who may ingest in production vs `APP_MODE` in code): [AI_AGENTS.md](./AI_AGENTS.md).
 `pyproject.toml` lists runtime dependencies (including `fastembed`, `pymupdf`, `pillow`, `pytesseract`).
 There is no `requirements.txt`, lockfile, or `railway.toml`. Example VPS layout: `deploy/vps/docker-compose.yml`.
-CI lives under `.github/workflows/` (Super Linter, pytest on Python 3.11 with Qdrant 1.20, Docker image build including `Dockerfile.reader`).
+CI lives under `.github/workflows/` (Super Linter, pytest on Python 3.11 with Qdrant 1.20, Docker image build including `Dockerfile.reader` and `Dockerfile.ingester`).
 
 Statements below are taken from those files unless labeled **Assumption**.
 
@@ -483,9 +483,11 @@ They are not the embedding path.
 ### Vector store
 
 - Default: `QdrantClient(path=str(storage.qdrant_dir))` — embedded on-disk (`QDRANT_MODE=embedded`).
-- Optional reader server: `QDRANT_MODE=server` → `QdrantClient(url=QDRANT_URL)` (default
-  `http://127.0.0.1:6333`, `QDRANT_PREFER_GRPC=0`). The reader image copies `qdrant/qdrant:v1.20.0`
-  and `deploy/reader-start.sh` starts it with `deploy/qdrant-reader.yaml` when mode is `server`.
+- Optional server: `QDRANT_MODE=server` → `QdrantClient(url=QDRANT_URL)` (default
+  `http://127.0.0.1:6333`, `QDRANT_PREFER_GRPC=0`). Reader and ingester images copy
+  `qdrant/qdrant:v1.20.0`. `deploy/node-start.sh` starts it with `deploy/qdrant-reader.yaml`
+  or `deploy/qdrant-ingester.yaml` when mode is `server`. `deploy/reader-start.sh` wraps the
+  generic supervisor with `RAG_NODE_ENTRY=reader_main.py`.
 - Default directory: `{RAG_DATA_ROOT}/qdrant` → `/data/rag/qdrant` in the image. Server data:
   `QDRANT_SERVER_DIR` (default `/data/qdrant-server`).
 - Collection name (hardcoded): `client_domain_knowledge`.
@@ -681,7 +683,7 @@ There is no `.env` file, `.env.example`, or secret manager integration in the re
 | --- | --- | --- |
 | `Dockerfile` | `python main.py` | `ENV APP_MODE=all`; Tesseract + FastEmbed |
 | `Dockerfile.reader` | `/app/deploy/reader-start.sh` | No Tesseract/FastEmbed; copies `qdrant/qdrant:v1.20.0`; `deploy/install-qdrant-runtime.sh` installs every `ldd` runtime lib and fails on `not found`; `QDRANT_MODE=embedded` by default; `EMBEDDING_PROVIDER_QUERY=novita` |
-| `Dockerfile.ingester` | `python ingester_main.py` | Tesseract + FastEmbed; Novita ingest/query defaults |
+| `Dockerfile.ingester` | `/app/deploy/node-start.sh` | Tesseract + FastEmbed; copies `qdrant/qdrant:v1.20.0` with the same `ldd` runtime check; `QDRANT_MODE=embedded` by default; `RAG_NODE_ENTRY=ingester_main.py`; Novita ingest/query defaults |
 
 Split deploy: [SPLIT_DEPLOY.md](./SPLIT_DEPLOY.md), [deploy/railway/README.md](../deploy/railway/README.md), [deploy/vps/docker-compose.yml](../deploy/vps/docker-compose.yml).
 
@@ -703,7 +705,7 @@ No multi-stage build, no non-root user, no image pin for `uv:latest`. Aside from
 CI:
 
 - `.github/workflows/super-linter.yml` — Super Linter v4 on changed files vs `main`
-- `.github/workflows/docker-image.yml` — build (and on push to `main`, push) `ghcr.io/<repository>`; also build `Dockerfile.reader` (no push)
+- `.github/workflows/docker-image.yml` — build (and on push to `main`, push) `ghcr.io/<repository>`; also build `Dockerfile.reader` and `Dockerfile.ingester` (no push)
 - `.github/workflows/pytest.yml` — pytest on Python 3.11 with a `qdrant/qdrant:v1.20.0` service (`QDRANT_TEST_URL`)
 
 Local run and pytest install lines: [README.md](../README.md#local-run).

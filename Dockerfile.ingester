@@ -1,16 +1,21 @@
 # Ingester image — Tesseract OCR for PDF ingest; portable to Railway or VPS.
+# Optional in-container Qdrant server (QDRANT_MODE=server) for mmap'd write data.
+FROM qdrant/qdrant:v1.20.0 AS qdrant-bin
 FROM python:3.11-slim-bookworm
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=qdrant-bin /qdrant/qdrant /usr/local/bin/qdrant
+COPY deploy/install-qdrant-runtime.sh /tmp/install-qdrant-runtime.sh
 
 WORKDIR /app
 
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    tesseract-ocr \
-    tesseract-ocr-ces \
-    tesseract-ocr-eng \
+RUN chmod +x /tmp/install-qdrant-runtime.sh \
+    && /tmp/install-qdrant-runtime.sh /usr/local/bin/qdrant \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        tesseract-ocr \
+        tesseract-ocr-ces \
+        tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
 RUN uv pip install --system \
@@ -31,6 +36,9 @@ COPY main.py reader_main.py ingester_main.py ./
 COPY rag ./rag
 COPY static ./static
 COPY scripts ./scripts
+COPY deploy/node-start.sh deploy/qdrant-ingester.yaml deploy/install-qdrant-runtime.sh ./deploy/
+
+RUN chmod +x /app/deploy/node-start.sh
 
 EXPOSE 8080
 
@@ -39,5 +47,9 @@ ENV APP_MODE=ingester
 ENV EMBEDDING_PROVIDER_INGEST=novita
 ENV EMBEDDING_PROVIDER_QUERY=novita
 ENV IMAGE_EMBEDDING_ENABLED=false
+ENV QDRANT_MODE=embedded
+ENV RAG_NODE_ENTRY=ingester_main.py
+ENV QDRANT_CONFIG_PATH=/app/deploy/qdrant-ingester.yaml
+ENV RAG_STARTUP_BACKFILL=0
 
-CMD ["python", "ingester_main.py"]
+CMD ["/app/deploy/node-start.sh"]
