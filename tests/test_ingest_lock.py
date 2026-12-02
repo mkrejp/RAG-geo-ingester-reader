@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Thread
 from typing import TYPE_CHECKING, Any
@@ -61,6 +62,30 @@ def _mcp_tool_text(payload: dict[str, Any]) -> str:
     return text
 
 
+@contextmanager
+def _busy_app_client(
+    rag_root: Path,
+    accnt_root: Path,
+    fake_embed: Callable[[str], list[float]],
+    monkeypatch: MonkeyPatch,
+) -> Iterator[TestClient]:
+    """Hold an ingest slot and yield a TestClient with embeddings patched."""
+    monkeypatch.setenv("RAG_INGEST_WAIT_SEC", "0")
+    reset_ingest_gate()
+    worker, released = _occupy_ingest_slot()
+    try:
+        with patched_embeddings(fake_embed):
+            from rag.app import create_app
+
+            app = create_app(str(rag_root), accnt_data_root=str(accnt_root))
+            with TestClient(app, headers=AUTH_HEADERS) as client:
+                yield client
+    finally:
+        released.set()
+        worker.join(timeout=5)
+    assert ingest_busy() is False
+
+
 def test_ingest_concurrency_default_is_one(monkeypatch: MonkeyPatch) -> None:
     """Default ``RAG_INGEST_CONCURRENCY`` is 1."""
     monkeypatch.delenv("RAG_INGEST_CONCURRENCY", raising=False)
@@ -108,29 +133,17 @@ def test_upload_returns_429_when_ingest_busy(
     monkeypatch: MonkeyPatch,
 ) -> None:
     """HTTP ingest returns 429 when ``RAG_INGEST_WAIT_SEC=0`` and a slot is held."""
-    monkeypatch.setenv("RAG_INGEST_WAIT_SEC", "0")
-    reset_ingest_gate()
-    worker, released = _occupy_ingest_slot()
-    try:
-        with patched_embeddings(fake_embed):
-            from rag.app import create_app
-
-            app = create_app(str(rag_root), accnt_data_root=str(accnt_root))
-            with TestClient(app, headers=AUTH_HEADERS) as client:
-                response = client.post(
-                    "/upload",
-                    files={"file": ("note.txt", b"blocked ingest", "text/plain")},
-                )
-        assert response.status_code == 429
-        assert response.headers.get("retry-after") == "30"
-        detail = response.json()["detail"]
-        assert detail["error"] == "ingest_busy"
-        assert detail["retry_after"] == 30
-        assert detail["status"] == "busy"
-    finally:
-        released.set()
-        worker.join(timeout=5)
-    assert ingest_busy() is False
+    with _busy_app_client(rag_root, accnt_root, fake_embed, monkeypatch) as client:
+        response = client.post(
+            "/upload",
+            files={"file": ("note.txt", b"blocked ingest", "text/plain")},
+        )
+    assert response.status_code == 429
+    assert response.headers.get("retry-after") == "30"
+    detail = response.json()["detail"]
+    assert detail["error"] == "ingest_busy"
+    assert detail["retry_after"] == 30
+    assert detail["status"] == "busy"
 
 
 def test_mcp_ingest_text_returns_structured_busy(
@@ -140,40 +153,28 @@ def test_mcp_ingest_text_returns_structured_busy(
     monkeypatch: MonkeyPatch,
 ) -> None:
     """MCP ingest_text returns JSON busy + retry_after instead of plain text."""
-    monkeypatch.setenv("RAG_INGEST_WAIT_SEC", "0")
-    reset_ingest_gate()
-    worker, released = _occupy_ingest_slot()
-    try:
-        with patched_embeddings(fake_embed):
-            from rag.app import create_app
-
-            app = create_app(str(rag_root), accnt_data_root=str(accnt_root))
-            with TestClient(app, headers=AUTH_HEADERS) as client:
-                _initialize(client, AUTH_HEADERS)
-                response = client.post(
-                    "/mcp/",
-                    json={
-                        "jsonrpc": "2.0",
-                        "id": 3,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "ingest_text",
-                            "arguments": {
-                                "filename": "note.txt",
-                                "content": "blocked mcp ingest",
-                            },
-                        },
+    with _busy_app_client(rag_root, accnt_root, fake_embed, monkeypatch) as client:
+        _initialize(client, AUTH_HEADERS)
+        response = client.post(
+            "/mcp/",
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "ingest_text",
+                    "arguments": {
+                        "filename": "note.txt",
+                        "content": "blocked mcp ingest",
                     },
-                    headers={**MCP_HOST_HEADERS, **AUTH_HEADERS},
-                )
-        assert response.status_code == 200
-        payload = _sse_or_json_payload(response)
-        body = json.loads(_mcp_tool_text(payload))
-        assert body["error"] == "ingest_busy"
-        assert body["status"] == "busy"
-        assert body["retry_after"] == 30
-        assert "Error ingesting text" not in json.dumps(payload)
-    finally:
-        released.set()
-        worker.join(timeout=5)
-    assert ingest_busy() is False
+                },
+            },
+            headers={**MCP_HOST_HEADERS, **AUTH_HEADERS},
+        )
+    assert response.status_code == 200
+    payload = _sse_or_json_payload(response)
+    body = json.loads(_mcp_tool_text(payload))
+    assert body["error"] == "ingest_busy"
+    assert body["status"] == "busy"
+    assert body["retry_after"] == 30
+    assert "Error ingesting text" not in json.dumps(payload)
