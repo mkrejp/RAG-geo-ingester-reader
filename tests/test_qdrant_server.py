@@ -93,7 +93,9 @@ def test_live_synth_1x_2x_5x_reports_rss_and_qdrant_ms() -> None:
             assert row["qdrant_ms"] >= 0.0
             assert row["qdrant_ms_p50"] >= 0.0
             assert row["qdrant_ms_p95"] >= row["qdrant_ms_p50"]
+            assert row["valid"] is True
             assert row["recall_at_10"] >= 0.9
+            assert row["index_wait_timed_out"] is False
             assert row["python_rss_anon_kb"] >= 0
         table = format_report(result)
         assert "qdrant_ms_p95" in table

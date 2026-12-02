@@ -57,6 +57,7 @@ from rag.qdrant_backend import (
     resolve_qdrant_warmup_n,
     resolve_warmup_vectors_path,
     startup_backfill_enabled,
+    upsert_points_batched,
 )
 from rag.qdrant_scan import iter_scrolled_points
 
@@ -342,14 +343,16 @@ def backfill_chunk_payload_fields(
     client: QdrantClient,
     *,
     collection_name: str = COLLECTION_NAME,
+    dry_run: bool = False,
 ) -> dict[str, int]:
     """Fill missing ``chunk_sha256`` / ``localities`` / ``cast_obce`` via set_payload.
 
     Does not upsert vectors, re-embed, or delete points. Existing non-empty
-    locality lists and hashes are left unchanged.
+    locality lists and hashes are left unchanged. ``dry_run=True`` counts
+    patches without writing (admin script default).
     """
     if not client.collection_exists(collection_name):
-        return {"scanned": 0, "updated": 0}
+        return {"scanned": 0, "updated": 0, "dry_run": int(dry_run)}
     scanned = 0
     updated = 0
     for point in iter_scrolled_points(
@@ -371,21 +374,23 @@ def backfill_chunk_payload_fields(
                 patch["chunk_sha256"] = chunk_text_sha256(str(text))
         if not patch:
             continue
-        client.set_payload(
-            collection_name=collection_name,
-            payload=patch,
-            points=[point.id],
-            wait=True,
-        )
+        if not dry_run:
+            client.set_payload(
+                collection_name=collection_name,
+                payload=patch,
+                points=[point.id],
+                wait=True,
+            )
         updated += 1
     if updated:
         logger.info(
-            "Backfilled chunk payload fields on %s: scanned=%s updated=%s",
+            "Backfilled chunk payload fields on %s: scanned=%s updated=%s dry_run=%s",
             collection_name,
             scanned,
             updated,
+            dry_run,
         )
-    return {"scanned": scanned, "updated": updated}
+    return {"scanned": scanned, "updated": updated, "dry_run": int(dry_run)}
 
 
 def _as_chunk_index(value: object) -> int | None:
@@ -676,7 +681,8 @@ def upsert_locality_links(
         points.append(PointStruct(id=link_id, vector=vector, payload=payload))
         ids.append(link_id)
         built_payloads.append(payload)
-    client.upsert(
+    upsert_points_batched(
+        client,
         collection_name=LOCALITY_LINKS_COLLECTION,
         points=points,
         wait=True,
@@ -797,7 +803,8 @@ def verify_locality_link(
         verified_by=verified_by,
         notes=notes,
     )
-    client.upsert(
+    upsert_points_batched(
+        client,
         collection_name=LOCALITY_LINKS_COLLECTION,
         points=[
             PointStruct(

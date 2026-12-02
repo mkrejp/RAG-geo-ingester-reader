@@ -60,8 +60,8 @@ Coolify/VPS contract below stays valid for later migration; **do not** provision
 
 | Mode | Dockerfile | Build context | Entrypoint / CMD | Listen port | Health |
 | --- | --- | --- | --- | --- | --- |
-| Reader | `Dockerfile.reader` | repository root (`.`) | `python reader_main.py` | `8080` (`PORT` override) | `GET /health` |
-| Ingester | `Dockerfile.ingester` | repository root (`.`) | `python ingester_main.py` | `8080` (`PORT` override) | `GET /health` |
+| Reader | `Dockerfile.reader` | repository root (`.`) | `/app/deploy/reader-start.sh` (`RAG_NODE_ENTRY=reader_main.py`) | `8080` (`PORT` override) | `GET /health` |
+| Ingester | `Dockerfile.ingester` | repository root (`.`) | `/app/deploy/node-start.sh` (`RAG_NODE_ENTRY=ingester_main.py`) | `8080` (`PORT` override) | `GET /health` |
 | Monolith | `Dockerfile` | repository root (`.`) | `python main.py` | `8080` (`PORT` override) | `GET /health` |
 
 Examples: `deploy/vps/docker-compose.yml`, `deploy/railway/README.md`.
@@ -172,9 +172,9 @@ Keep `scripts/rag-publish.py` + `scripts/rag-apply-release.sh` for disaster reco
 - Routine deltas: live push (above) or CLI JSONL (`--stage-qdrant`). Upserts must resend every named vector present on the point (omitted named vector ⇒ nulled).
 - Lock: second opener gets `RuntimeError` … already accessed…; lockfile `{qdrant_dir}/.lock`. Live push avoids a second opener by reusing the reader's client.
 
-**Optional Qdrant server (reader, mmap):** default remains `QDRANT_MODE=embedded` so a merge does not change behaviour. Set `QDRANT_MODE=server` to run `qdrant/qdrant:v1.20.0` on `127.0.0.1` inside the reader container (`deploy/qdrant-reader.yaml`, `deploy/reader-start.sh`).
+**Optional Qdrant server (reader and ingester, mmap):** default remains `QDRANT_MODE=embedded` so a merge does not change behaviour. Set `QDRANT_MODE=server` to run `qdrant/qdrant:v1.20.0` on `127.0.0.1` inside the container (`deploy/qdrant-reader.yaml` or `deploy/qdrant-ingester.yaml`, `deploy/node-start.sh`). `deploy/reader-start.sh` is a thin wrapper that sets `RAG_NODE_ENTRY=reader_main.py`.
 
-`Dockerfile.reader` copies the binary and runs `deploy/install-qdrant-runtime.sh`. That script `ldd`s `/usr/local/bin/qdrant`, installs every missing Debian runtime package, and fails the build on any remaining `not found`.
+`Dockerfile.reader` and `Dockerfile.ingester` copy the binary and run `deploy/install-qdrant-runtime.sh`. That script `ldd`s `/usr/local/bin/qdrant`, installs every missing Debian runtime package (including `libunwind8`), and fails the build on any remaining `not found`. Ingester YAML additionally sets WAL 32 MB, `flush_interval_sec=5`, `service.max_request_size_mb=32`, and `snapshots_path=/data/qdrant-server/snapshots`.
 
 Vectors, HNSW, payload, and payload indexes are mmap'd (`on_disk` / `memory=cold`).
 
@@ -186,8 +186,11 @@ Process keys verified against v1.20 `config.yaml`:
 - `QDRANT__STORAGE__OPTIMIZERS__MAX_SEGMENT_SIZE_KB`
 - `QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB`
 - `QDRANT__STORAGE__OPTIMIZERS__MAX_OPTIMIZATION_THREADS`
+- `QDRANT__STORAGE__OPTIMIZERS__FLUSH_INTERVAL_SEC` (ingester)
+- `QDRANT__STORAGE__WAL__WAL_CAPACITY_MB` (ingester)
 - `QDRANT__STORAGE__HNSW_INDEX__ON_DISK`
 - `QDRANT__STORAGE__COLLECTION__VECTORS__ON_DISK`
+- `QDRANT__SERVICE__MAX_REQUEST_SIZE_MB` (ingester)
 
 There is **no** `QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD_KB` in 1.20; collection create sets `OptimizersConfigDiff.memmap_threshold=10000`.
 
@@ -198,7 +201,9 @@ There is **no** `QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD_KB` in 1.20; coll
 | `QDRANT_HNSW_EF` | `128` | Search `hnsw_ef` |
 | `QDRANT_QUANTIZATION` | `none` | Optional `int8` with `always_ram=false` |
 | `QDRANT_PREFER_GRPC` | `0` | Client gRPC off by default |
-| `RAG_STARTUP_BACKFILL` | `0` | Payload backfill at start |
+| `RAG_STARTUP_BACKFILL` | `0` | Payload backfill at start. Always off in server mode; use `scripts/rag-qdrant-backfill.py` (dry-run by default) |
+| `RAG_QDRANT_UPSERT_BATCH` | `128` | Upsert batch size with `wait=True` on write paths |
+| `RAG_INGEST_CONCURRENCY` | `1` | Global ingest slots; `/health` `ingest_busy`. `RAG_INGEST_WAIT_SEC=0` → HTTP 429 |
 | `RAG_SCAN_BATCH` / `RAG_SCAN_MAX_POINTS` | `64` / unlimited embedded, `100000` server | Scroll batch; `0`/`off` = unlimited. Cap hits warn and `/health` `scan_capped` |
 | `RAG_QDRANT_PREFETCH` / `RAG_QDRANT_PREFETCH_MAX_MB` | on in server / `512` | Page-cache prefetch cap |
 | `RAG_QDRANT_WARMUP` / `RAG_QDRANT_WARMUP_N` | on in server / `30` | Stored-vector warmup; `/health` `warm` |
@@ -348,7 +353,7 @@ Public hostname: **`art-nouveau-rag.animarium.ai`** → Coolify reader. Ingester
 | --- | --- | --- |
 | Dockerfile | `Dockerfile.reader` | `Dockerfile.ingester` |
 | Build context | repository root | repository root |
-| Start command | `python reader_main.py` | `python ingester_main.py` |
+| Start command | image `CMD` (`/app/deploy/reader-start.sh`) | image `CMD` (`/app/deploy/node-start.sh`) |
 | Port | **8080** (`PORT`) | **8080** |
 | Healthcheck | `GET /health` | `GET /health` |
 | Domain | `art-nouveau-rag.animarium.ai` | optional ingest hostname |

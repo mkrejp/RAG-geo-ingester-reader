@@ -30,9 +30,9 @@ COPY main.py reader_main.py ingester_main.py ./
 COPY rag ./rag
 COPY static ./static
 COPY scripts ./scripts
-COPY deploy/reader-start.sh deploy/qdrant-reader.yaml deploy/install-qdrant-runtime.sh ./deploy/
+COPY deploy/node-start.sh deploy/reader-start.sh deploy/qdrant-reader.yaml deploy/install-qdrant-runtime.sh ./deploy/
 
-RUN chmod +x /app/deploy/reader-start.sh
+RUN chmod +x /app/deploy/node-start.sh /app/deploy/reader-start.sh
 
 EXPOSE 8080
 

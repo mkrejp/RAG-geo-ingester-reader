@@ -1,0 +1,50 @@
+# Qdrant server for the RAG ingester (localhost only).
+# Keys match qdrant v1.20.0 config/config.yaml. Same mmap defaults as the
+# reader, plus WAL / flush / request-size for writes. Equivalent process env:
+#   QDRANT__STORAGE__ON_DISK_PAYLOAD=true
+#   QDRANT__STORAGE__PAYLOAD__MEMORY=cold
+#   QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS=2
+#   QDRANT__STORAGE__OPTIMIZERS__MAX_SEGMENT_SIZE_KB=204800
+#   QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB=10000
+#   QDRANT__STORAGE__OPTIMIZERS__MAX_OPTIMIZATION_THREADS=1
+#   QDRANT__STORAGE__OPTIMIZERS__FLUSH_INTERVAL_SEC=5
+#   QDRANT__STORAGE__WAL__WAL_CAPACITY_MB=32
+#   QDRANT__STORAGE__HNSW_INDEX__ON_DISK=true
+#   QDRANT__STORAGE__COLLECTION__VECTORS__ON_DISK=true
+#   QDRANT__STORAGE__SNAPSHOTS_PATH=/data/qdrant-server/snapshots
+#   QDRANT__SERVICE__HOST=127.0.0.1
+#   QDRANT__SERVICE__MAX_REQUEST_SIZE_MB=32
+# v1.20 has no QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD_KB; collection
+# create sets OptimizersConfigDiff.memmap_threshold=10000 instead.
+log_level: INFO
+telemetry_disabled: true
+service:
+  host: 127.0.0.1
+  http_port: 6333
+  grpc_port: 6334
+  max_request_size_mb: 32
+storage:
+  storage_path: /data/qdrant-server/storage
+  snapshots_path: /data/qdrant-server/snapshots
+  on_disk_payload: true
+  payload:
+    memory: cold
+  wal:
+    wal_capacity_mb: 32
+    wal_segments_ahead: 0
+    wal_retain_closed: 1
+  performance:
+    max_search_threads: 2
+    optimizer_cpu_budget: 1
+  optimizers:
+    max_segment_size_kb: 204800
+    indexing_threshold_kb: 10000
+    max_optimization_threads: 1
+    flush_interval_sec: 5
+  hnsw_index:
+    m: 16
+    ef_construct: 128
+    on_disk: true
+  collection:
+    vectors:
+      on_disk: true
