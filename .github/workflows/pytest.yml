@@ -2,7 +2,7 @@ name: Pytest
 
 on:
   push:
-    branches: ["main", "cursor/ingest-ready-busy-f98d"]
+    branches: ["main"]
   pull_request:
     branches: ["main"]
 
