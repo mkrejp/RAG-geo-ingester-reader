@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict, deque
 from collections.abc import Iterator
 from typing import Any
 
@@ -13,40 +14,58 @@ from rag.qdrant_backend import resolve_scan_batch, resolve_scan_max_points
 
 logger = get_logger("rag.qdrant_scan")
 
-_scan_cap_hits: list[dict[str, Any]] = []
+SCAN_CAP_HIT_LIMIT = 32
+SCAN_CAP_COLLECTION_LIMIT = 256
+_scan_cap_hits: deque[dict[str, Any]] = deque(maxlen=SCAN_CAP_HIT_LIMIT)
+_scan_cap_collections: OrderedDict[str, int] = OrderedDict()
+_scan_cap_hit_total = 0
 
 
 def reset_scan_cap_hits() -> None:
     """Clear recorded scan-cap events (tests and process start)."""
+    global _scan_cap_hit_total
     _scan_cap_hits.clear()
+    _scan_cap_collections.clear()
+    _scan_cap_hit_total = 0
 
 
 def record_scan_cap_hit(
     collection_name: str, *, cap: int, yielded: int
 ) -> dict[str, Any]:
-    """Record that a full-collection scroll stopped at ``cap`` points."""
+    """Record that a full-collection scroll stopped at ``cap`` points.
+
+    Keeps the last ``SCAN_CAP_HIT_LIMIT`` events so a hot process cannot grow
+    the list without bound. ``scan_cap_hits`` is the lifetime total.
+    Collection names live in a separate bounded counter so ``/health`` still
+    lists every collection that has ever been truncated (up to
+    ``SCAN_CAP_COLLECTION_LIMIT``), not only those in the last 32 events.
+    """
+    global _scan_cap_hit_total
     event = {
         "collection": collection_name,
         "cap": int(cap),
         "yielded": int(yielded),
     }
+    _scan_cap_hit_total += 1
     _scan_cap_hits.append(event)
+    name = str(collection_name).strip()
+    if name:
+        _scan_cap_collections[name] = _scan_cap_collections.get(name, 0) + 1
+        _scan_cap_collections.move_to_end(name)
+        while len(_scan_cap_collections) > SCAN_CAP_COLLECTION_LIMIT:
+            _scan_cap_collections.popitem(last=False)
     return event
 
 
 def scan_cap_hit_stats() -> dict[str, Any]:
     """Return process-wide scan truncation counters for ``/health``."""
-    collections = sorted(
-        {
-            str(event["collection"])
-            for event in _scan_cap_hits
-            if event.get("collection")
-        }
-    )
     return {
-        "scan_capped": bool(_scan_cap_hits),
-        "scan_cap_hits": len(_scan_cap_hits),
-        "scan_cap_collections": collections,
+        "scan_capped": _scan_cap_hit_total > 0,
+        "scan_cap_hits": _scan_cap_hit_total,
+        "scan_cap_hits_retained": len(_scan_cap_hits),
+        "scan_cap_hit_limit": SCAN_CAP_HIT_LIMIT,
+        "scan_cap_collections": sorted(_scan_cap_collections),
+        "scan_cap_collection_limit": SCAN_CAP_COLLECTION_LIMIT,
         "scan_max_points": resolve_scan_max_points(),
     }
 
