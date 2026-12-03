@@ -44,9 +44,18 @@ def is_supported_filename(filename: str) -> bool:
     )
 
 
-def extract_pdf_text(data: bytes) -> tuple[str, list[dict[str, Any]]]:
-    """Extract full text and page-aware segments from PDF bytes."""
-    reader = PdfReader(io.BytesIO(data))
+def extract_pdf_text(
+    data: bytes | str | Path,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Extract full text and page-aware segments from a PDF path or bytes.
+
+    Prefer a filesystem path so ``pypdf`` does not require a full
+    ``BytesIO`` copy of a large file.
+    """
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        reader = PdfReader(io.BytesIO(bytes(data)))
+    else:
+        reader = PdfReader(str(data))
     pages: list[dict[str, Any]] = []
     parts: list[str] = []
     for page_num, page in enumerate(reader.pages):
@@ -68,16 +77,27 @@ def extract_text_bytes(data: bytes) -> str:
     return data.decode("utf-8", errors="replace").strip()
 
 
-def extract_document(filename: str, data: bytes) -> tuple[str, list[dict[str, Any]]]:
-    """Extract full text and optional page metadata for a document."""
+def extract_document(
+    filename: str, data: bytes | str | Path
+) -> tuple[str, list[dict[str, Any]]]:
+    """Extract full text and optional page metadata for a document.
+
+    PDFs may be a path or bytes. Text and JSON sources are read from a path
+    when one is supplied (those payloads are small relative to scanned PDFs).
+    """
     suffix = Path(filename).suffix.lower()
     if suffix in PDF_EXTENSIONS:
         return extract_pdf_text(data)
+    payload = (
+        data
+        if isinstance(data, (bytes, bytearray, memoryview))
+        else Path(data).read_bytes()
+    )
     if suffix in TEXT_EXTENSIONS:
-        text = extract_text_bytes(data)
+        text = extract_text_bytes(bytes(payload))
         return text, [{"page": 0, "text": text}]
     if suffix in JSON_EXTENSIONS:
-        return extract_json_document(data)
+        return extract_json_document(bytes(payload))
     raise ValueError(f"Unsupported file type: {filename}")
 
 
@@ -163,7 +183,7 @@ def chunk_text(
 
 def process_document(
     filename: str,
-    data: bytes,
+    data: bytes | str | Path,
     *,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -171,3 +191,13 @@ def process_document(
     fulltext, page_segments = extract_document(filename, data)
     chunks = chunk_text(fulltext, page_segments=page_segments, chunk_size=chunk_size)
     return fulltext, chunks
+
+
+def process_document_path(
+    filename: str,
+    path: str | Path,
+    *,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Extract and chunk a document already on disk (no ``read_bytes()`` of PDFs)."""
+    return process_document(filename, Path(path), chunk_size=chunk_size)

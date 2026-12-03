@@ -394,6 +394,23 @@ class RagStorage:
         dest.write_bytes(data)
         return dest
 
+    def save_original_from_path(
+        self, doc_id: str, filename: str, source: str | Path
+    ) -> Path:
+        """Copy an on-disk upload into ``originals/{doc_id}/`` without a RAM copy.
+
+        If ``source`` is already the destination file, it is left in place.
+        """
+        dest_dir = self.original_dir(doc_id)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = Path(filename).name or "document.bin"
+        dest = dest_dir / safe_name
+        src = Path(source)
+        if dest.exists() and src.resolve() == dest.resolve():
+            return dest
+        shutil.copyfile(src, dest)
+        return dest
+
     def write_processed(
         self,
         *,

@@ -11,7 +11,7 @@ from typing import Any, Literal, Sequence, cast
 import requests
 
 from rag.accounting import get_global_store
-from rag.config import resolve_rag_data_root
+from rag.config import resolve_embed_batch, resolve_rag_data_root
 from rag.logging_setup import get_logger
 
 EmbeddingProvider = Literal["novita", "fastembed"]
@@ -333,10 +333,15 @@ def _get_fastembed_model() -> Any:
         return _fastembed_model
 
 
-def _get_novita_embedding(
-    text: str, *, api_key: str | None = None, expected_dim: int | None = None
-) -> list[float]:
-    """Embed ``text`` with Novita's OpenAI-compatible BGE-M3 endpoint."""
+def _get_novita_embeddings_batch(
+    texts: Sequence[str],
+    *,
+    api_key: str | None = None,
+    expected_dim: int | None = None,
+) -> list[list[float]]:
+    """Embed ``texts`` in one Novita request (OpenAI ``input`` array)."""
+    if not texts:
+        return []
     key = api_key if api_key is not None else resolve_api_key()
     if not key:
         raise ValueError("Missing Novita credentials. Set BGE_M3_NOVITA_API_KEY.")
@@ -345,8 +350,7 @@ def _get_novita_embedding(
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
     }
-    payload: dict[str, Any] = {"input": text, "model": NOVITA_EMBEDDING_MODEL}
-    input_chars = len(text)
+    payload: dict[str, Any] = {"input": list(texts), "model": NOVITA_EMBEDDING_MODEL}
     started = time.perf_counter()
     try:
         response = requests.post(
@@ -354,39 +358,69 @@ def _get_novita_embedding(
         )
         response.raise_for_status()
         body = response.json()
-        embedding = body["data"][0]["embedding"]
-        expected = expected_dim if expected_dim is not None else TEXT_EMBEDDING_DIM
-        if len(embedding) != expected:
+        rows = body["data"]
+        if not isinstance(rows, list) or len(rows) != len(texts):
             raise ValueError(
                 f"Novita model {NOVITA_EMBEDDING_MODEL} returned "
-                f"{len(embedding)} dimensions; expected {expected}."
+                f"{0 if not isinstance(rows, list) else len(rows)} vectors "
+                f"for {len(texts)} texts."
             )
+        ordered = sorted(
+            rows,
+            key=lambda item: int(item.get("index", 0)) if isinstance(item, dict) else 0,
+        )
+        expected = expected_dim if expected_dim is not None else TEXT_EMBEDDING_DIM
+        vectors: list[list[float]] = []
+        for item in ordered:
+            embedding = item["embedding"]
+            if len(embedding) != expected:
+                raise ValueError(
+                    f"Novita model {NOVITA_EMBEDDING_MODEL} returned "
+                    f"{len(embedding)} dimensions; expected {expected}."
+                )
+            vectors.append(list(embedding))
         prompt_tokens, total_tokens, tokens_from_api = _parse_usage(body)
         latency_ms = int((time.perf_counter() - started) * 1000)
-        _record_embedding(
-            ok=True,
-            input_chars=input_chars,
-            prompt_tokens=prompt_tokens,
-            total_tokens=total_tokens,
-            tokens_from_api=tokens_from_api,
-            latency_ms=latency_ms,
-            model=NOVITA_EMBEDDING_MODEL,
-            count_outbound=True,
-            provider="novita",
-        )
-        return list(embedding)
+        per_call = latency_ms // max(len(texts), 1)
+        remainder = latency_ms - per_call * len(texts)
+        prompt_each = prompt_tokens // max(len(texts), 1)
+        total_each = total_tokens // max(len(texts), 1)
+        for index, text in enumerate(texts):
+            extra = remainder if index == 0 else 0
+            _record_embedding(
+                ok=True,
+                input_chars=len(text),
+                prompt_tokens=prompt_each,
+                total_tokens=total_each,
+                tokens_from_api=tokens_from_api,
+                latency_ms=per_call + extra,
+                model=NOVITA_EMBEDDING_MODEL,
+                count_outbound=True,
+                provider="novita",
+            )
+        return vectors
     except Exception as exc:
         latency_ms = int((time.perf_counter() - started) * 1000)
-        _record_embedding(
-            ok=False,
-            input_chars=input_chars,
-            latency_ms=latency_ms,
-            error=str(exc),
-            model=NOVITA_EMBEDDING_MODEL,
-            count_outbound=True,
-            provider="novita",
-        )
+        for text in texts:
+            _record_embedding(
+                ok=False,
+                input_chars=len(text),
+                latency_ms=latency_ms,
+                error=str(exc),
+                model=NOVITA_EMBEDDING_MODEL,
+                count_outbound=True,
+                provider="novita",
+            )
         raise
+
+
+def _get_novita_embedding(
+    text: str, *, api_key: str | None = None, expected_dim: int | None = None
+) -> list[float]:
+    """Embed ``text`` with Novita's OpenAI-compatible BGE-M3 endpoint."""
+    return _get_novita_embeddings_batch(
+        [text], api_key=api_key, expected_dim=expected_dim
+    )[0]
 
 
 def _get_fastembed_embeddings(
@@ -443,17 +477,28 @@ def _get_fastembed_embeddings(
 def get_ingest_embeddings(
     texts: Sequence[str], *, api_key: str | None = None
 ) -> list[list[float]]:
-    """Embed ``texts`` on the ingest path (``EMBEDDING_PROVIDER_INGEST``)."""
+    """Embed ``texts`` on the ingest path (``EMBEDDING_PROVIDER_INGEST``).
+
+    Calls are sliced by ``RAG_EMBED_BATCH`` (default 32). Novita sends each
+    slice as one HTTP ``input`` array; FastEmbed encodes each slice locally.
+    """
     if not texts:
         return []
     provider = resolve_embedding_provider_ingest()
     expected = provider_text_dim(provider)
-    if provider == "fastembed":
-        return _get_fastembed_embeddings(texts, expected_dim=expected)
-    return [
-        _get_novita_embedding(text, api_key=api_key, expected_dim=expected)
-        for text in texts
-    ]
+    batch = resolve_embed_batch()
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), batch):
+        chunk = list(texts[start : start + batch])
+        if provider == "fastembed":
+            vectors.extend(_get_fastembed_embeddings(chunk, expected_dim=expected))
+        else:
+            vectors.extend(
+                _get_novita_embeddings_batch(
+                    chunk, api_key=api_key, expected_dim=expected
+                )
+            )
+    return vectors
 
 
 def get_ingest_embedding(text: str, *, api_key: str | None = None) -> list[float]:

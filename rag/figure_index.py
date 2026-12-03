@@ -20,6 +20,7 @@ from rag.payloads import (
     stable_figure_point_id,
 )
 from rag.pdf_figures import BuiltFigure, iterate_figure_records
+from rag.pdf_io import PdfSource
 from rag.provenance_meta import inherit_provenance_for_extracted
 from rag.qdrant_backend import upsert_points_batched
 from rag.qdrant_scan import iter_scrolled_points
@@ -225,7 +226,7 @@ def index_pdf_figures(
     doc_id: str,
     parent_document: str,
     doc_sha256: str,
-    pdf_bytes: bytes,
+    pdf: PdfSource,
     chunks: Sequence[Mapping[str, Any]],
     preserve_existing: bool = True,
     document_provenance: Mapping[str, Any] | None = None,
@@ -242,7 +243,7 @@ def index_pdf_figures(
     built: list[BuiltFigure] = []
     skip_keys: set[tuple[int, int]] = set()
     for figure in iterate_figure_records(
-        pdf_bytes,
+        pdf,
         doc_id=doc_id,
         parent_document=parent_document,
         doc_sha256=doc_sha256,
@@ -308,12 +309,11 @@ def reindex_figures_for_doc(
     if not original.is_file():
         raise ImageRecordPayloadError(f"missing original for doc_id={doc_id}")
     chunks = storage.read_chunks(doc_id) or []
-    pdf_bytes = original.read_bytes()
     if dry_run:
         total = sum(
             1
             for _ in iterate_figure_records(
-                pdf_bytes,
+                original,
                 doc_id=doc_id,
                 parent_document=meta.filename,
                 doc_sha256=meta.sha256,
@@ -330,7 +330,7 @@ def reindex_figures_for_doc(
         doc_id=doc_id,
         parent_document=meta.filename,
         doc_sha256=meta.sha256,
-        pdf_bytes=pdf_bytes,
+        pdf=original,
         chunks=chunks,
         preserve_existing=True,
         document_provenance=document_provenance_from_extra(meta.extra),

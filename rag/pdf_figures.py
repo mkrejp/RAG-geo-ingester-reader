@@ -26,6 +26,7 @@ from rag.figure_summary import FigureLlmBudget, build_figure_summary
 from rag.logging_setup import get_logger
 from rag.ocr import ocr_pil_image
 from rag.payloads import build_figure_payload
+from rag.pdf_io import PdfSource, open_pymupdf
 
 logger = get_logger("rag.pdf_figures")
 
@@ -137,25 +138,19 @@ class BuiltFigure:
 
 
 def collect_raw_placements(
-    pdf_bytes: bytes,
+    pdf: PdfSource,
     *,
     min_area_ratio: float | None = None,
 ) -> list[RawPlacement]:
     """Scan all pages for image placements via PyMuPDF ``get_image_info``.
 
     When ``min_area_ratio`` is ``None``, every visible placement is returned so
-    tile merging can run before the figure size threshold is applied.
+    tile merging can run before the figure size threshold is applied. Prefer a
+    filesystem path so the PDF is not copied into RAM.
     """
-    try:
-        import pymupdf as fitz
-    except ImportError as exc:  # pragma: no cover
-        raise RuntimeError(
-            "PyMuPDF (pymupdf) is required for figure extraction"
-        ) from exc
-
     apply_min = min_area_ratio is not None
     min_ratio = float(min_area_ratio) if apply_min else resolve_figure_min_area_ratio()
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = open_pymupdf(pdf)
     placements: list[RawPlacement] = []
     try:
         for page_index in range(doc.page_count):
@@ -211,7 +206,6 @@ def merge_placements(
     merged: list[FigurePlacement] = []
     per_page_counter: dict[int, int] = defaultdict(int)
     for page_index, items in sorted(by_page.items()):
-        gap = 0.01  # fraction of page — applied per caller with page size later
         used = [False] * len(items)
         for i, first in enumerate(items):
             if used[i]:
@@ -580,7 +574,7 @@ def compute_verification(
 
 
 def iterate_figure_records(
-    pdf_bytes: bytes,
+    pdf: PdfSource,
     *,
     doc_id: str,
     parent_document: str,
@@ -599,11 +593,11 @@ def iterate_figure_records(
         logger.warning("Figure pipeline skipped: missing pymupdf/PIL")
         return
 
-    raw = collect_raw_placements(pdf_bytes, min_area_ratio=None)
+    raw = collect_raw_placements(pdf, min_area_ratio=None)
     if not raw:
         return
 
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = open_pymupdf(pdf)
     try:
         page_count = doc.page_count
         placements = merge_placements(raw, page_count=page_count)

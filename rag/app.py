@@ -28,6 +28,7 @@ from rag.config import (
     resolve_public_base_url,
     resolve_rag_data_root,
     resolve_session_secret,
+    resolve_upload_staging_ttl_sec,
 )
 from rag.embeddings import (
     embedding_dim,
@@ -37,6 +38,7 @@ from rag.embeddings import (
 from rag.google_oauth import current_user
 from rag.google_oauth import router as auth_router
 from rag.image_embed import image_embedding_enabled
+from rag.ingest_jobs import IngestJobStore
 from rag.logging_setup import configure_logging, get_logger
 from rag.mcp_tools import register_mcp_tools
 from rag.node_info import MCP_WRITE_TOOLS, NodeWriteGuard
@@ -107,6 +109,10 @@ def create_app(
     storage.ensure_layout()
     chunked_uploads = ChunkedUploadStore(root)
     chunked_uploads.ensure_layout()
+    swept = chunked_uploads.cleanup_stale_sessions(resolve_upload_staging_ttl_sec())
+    if swept:
+        logger.info("Swept %s stale upload staging session(s) on startup", swept)
+    ingest_jobs = IngestJobStore()
     accnt_root = resolve_accnt_data_root(accnt_data_root)
     accounting = AccountingStore(accnt_root)
     accounting.ensure_layout()
@@ -211,6 +217,7 @@ def create_app(
     app.add_middleware(HttpReadAuthMiddleware)
     app.state.storage = storage
     app.state.chunked_uploads = chunked_uploads
+    app.state.ingest_jobs = ingest_jobs
     app.state.qdrant = qdrant
     app.state.rag_data_root = root
     app.state.accounting = accounting

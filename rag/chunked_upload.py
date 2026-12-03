@@ -264,6 +264,41 @@ class ChunkedUploadStore:
                 removed += 1
         return removed
 
+    def cleanup_stale_sessions(self, max_age_sec: int) -> int:
+        """Remove staging dirs older than ``max_age_sec`` (startup crash sweep).
+
+        ``max_age_sec <= 0`` skips the age filter and only runs
+        ``cleanup_expired``. Sessions without ``meta.json`` are always
+        removed when they look like upload UUIDs.
+        """
+        removed = self.cleanup_expired()
+        if max_age_sec <= 0 or not self.uploads_dir.is_dir():
+            return removed
+        now = datetime.now(timezone.utc)
+        cutoff = now.timestamp() - float(max_age_sec)
+        for child in self.uploads_dir.iterdir():
+            if not child.is_dir():
+                continue
+            upload_id = child.name
+            try:
+                meta = self._load_meta(upload_id)
+            except (UploadNotFoundError, ValueError, OSError, json.JSONDecodeError):
+                shutil.rmtree(child, ignore_errors=True)
+                removed += 1
+                continue
+            created = datetime.fromisoformat(meta.created_at.replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            stale_meta = created.timestamp() < cutoff
+            try:
+                stale_mtime = child.stat().st_mtime < cutoff
+            except OSError:
+                stale_mtime = False
+            if stale_meta or stale_mtime:
+                self.delete_session(upload_id)
+                removed += 1
+        return removed
+
     def create_session(
         self,
         *,
