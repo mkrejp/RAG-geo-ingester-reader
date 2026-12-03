@@ -240,7 +240,7 @@ def _apply_catalog_image_patch(
     return False
 
 
-def _set_payload_image_points(
+def set_payload_image_points(
     qdrant: QdrantClient,
     *,
     collection_name: str,
@@ -267,6 +267,7 @@ def _set_payload_image_points(
         collection_name=collection_name,
         payload=dict(payload),
         points=FilterSelector(filter=filt),
+        wait=True,
     )
     return count
 
@@ -310,7 +311,7 @@ def _apply_one_image_visibility(
 
     points_updated = 0
     if qdrant_patch and not dry_run:
-        points_updated = _set_payload_image_points(
+        points_updated = set_payload_image_points(
             qdrant,
             collection_name=collection_name,
             doc_id=doc_id,

@@ -29,6 +29,7 @@ from rag.figure_index import list_figure_payloads_for_doc
 from rag.figure_index import list_image_records as scroll_image_records
 from rag.figure_index import reindex_figures_for_doc
 from rag.figure_index import verify_image_record as apply_verify_image_record
+from rag.figure_metadata import FigureMetadataError, patch_figures_metadata
 from rag.geo_index import document_geo_fallback
 from rag.geo_index import list_geo_refinements as list_geo_refinement_records
 from rag.geo_index import refine_geo as apply_refine_geo
@@ -50,6 +51,7 @@ from rag.image_embed import embed_image_query, image_embedding_enabled
 from rag.image_visibility import (
     IMAGE_BINARY_DENIED_DETAIL,
     image_binary_serving_allowed,
+    image_provenance_record,
     resolve_image_provenance,
 )
 from rag.ingest import ingest_bytes
@@ -67,10 +69,12 @@ from rag.search_context import (
     search_catalog,
 )
 from rag.search_hits import (
+    attach_source_url_and_page,
     build_image_search_hit,
     build_knowledge_hit,
     geo_header_suffix,
     page_image_id_for_hit,
+    resolved_source_url,
 )
 from rag.storage import ImageMeta, RagStorage
 from rag.trails_sync import forward_locality_links
@@ -355,12 +359,18 @@ def _figure_item_with_url(
         "lon": payload.get("lon"),
         "geo_refined": payload.get("geo_refined"),
     }
+    provenance = image_provenance_record(
+        image_row=payload,
+        document_extra=fallback or {},
+        qdrant_payload=payload,
+    )
     enriched = attach_image_api_fields(
         item,
         doc_id=doc_id,
         image_id=image_id,
-        provenance=payload,
+        provenance=provenance,
     )
+    attach_source_url_and_page(enriched, payload, document_fallback=fallback)
     return attach_preferred_geo(enriched, fallback=fallback or payload)
 
 
@@ -444,14 +454,14 @@ def register_mcp_tools(
             if chunks is None:
                 return f"Document chunks not found: {doc_id}"
             fallback = document_geo_fallback(storage, doc_id)
-            items = [
-                (
-                    attach_preferred_geo(chunk, fallback=fallback)
-                    if isinstance(chunk, dict)
-                    else chunk
-                )
-                for chunk in chunks
-            ]
+            items: list[Any] = []
+            for chunk in chunks:
+                if not isinstance(chunk, dict):
+                    items.append(chunk)
+                    continue
+                item = attach_preferred_geo(dict(chunk), fallback=fallback)
+                attach_source_url_and_page(item, chunk, document_fallback=fallback)
+                items.append(item)
             return json.dumps(items, ensure_ascii=False, indent=2)
 
         return _run_mcp_tool(
@@ -816,6 +826,52 @@ def register_mcp_tools(
         )
 
     @write_tool()
+    def update_figure_metadata(
+        doc_id: str,
+        figures: list[dict[str, Any]] | None = None,
+        dry_run: bool = False,
+    ) -> str:
+        """Patch per-figure provenance fields without re-embedding.
+
+        Body items match by ``image_id`` (required). Optional ``page`` /
+        ``page_number`` (0-based), ``figure_id``, and ``crop_index`` are
+        extra constraints. Allowed fields: ``source_url``, ``license_id``,
+        ``attribution_text``, ``license_status``, ``media_asset_id``,
+        ``caption``. Unknown ``image_id`` values are listed as
+        ``not_found`` (the rest of the batch still applies). Same auth as
+        other MCP write tools. Does not change vectors or ``doc_id``.
+        """
+
+        def _body() -> str:
+            try:
+                result = patch_figures_metadata(
+                    storage=storage,
+                    qdrant=qdrant,
+                    collection_name=collection_name,
+                    doc_id=doc_id,
+                    figures=figures or [],
+                    dry_run=dry_run,
+                )
+                _merge_mutate_hooks(result, storage, qdrant, fallback_doc_ids=[doc_id])
+                return json.dumps(result, ensure_ascii=False)
+            except DocumentNotFoundError as exc:
+                return f"Error update_figure_metadata: {exc}"
+            except FigureMetadataError as exc:
+                return f"Error update_figure_metadata: {exc}"
+            except Exception as exc:  # noqa: BLE001 - return tool-visible error text
+                return f"Error update_figure_metadata: {exc}"
+
+        figures_chars = 0
+        if figures is not None:
+            figures_chars = len(json.dumps(figures, ensure_ascii=False, default=str))
+        return _run_mcp_tool(
+            "update_figure_metadata",
+            request_chars=len(doc_id) + figures_chars,
+            source=None,
+            fn=_body,
+        )
+
+    @write_tool()
     def supersede_document(
         old_doc_id: str,
         new_doc_id: str,
@@ -1006,6 +1062,10 @@ def register_mcp_tools(
                         header += f" doc_id={doc_id}"
                     if page_number is not None:
                         header += f" page_number={page_number}"
+                        header += f" page={page_number}"
+                    source_url = resolved_source_url(payload, document_fallback)
+                    if source_url:
+                        header += f" source_url={source_url}"
                     if page_image_id:
                         header += f" page_image_id={page_image_id}"
                         page_url = _image_public_url(str(doc_id), page_image_id)
@@ -1228,6 +1288,10 @@ def register_mcp_tools(
                         header += f" doc_id={doc_id}"
                     if page_number is not None:
                         header += f" page_number={page_number}"
+                        header += f" page={page_number}"
+                    source_url = resolved_source_url(payload, document_fallback)
+                    if source_url:
+                        header += f" source_url={source_url}"
                     if page_image_id:
                         header += f" page_image_id={page_image_id}"
                         if doc_id:

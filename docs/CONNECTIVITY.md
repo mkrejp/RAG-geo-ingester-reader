@@ -492,7 +492,8 @@ There are still **no budgets**, spend caps, or dollar conversion.
 - Novita ingest sends up to `RAG_EMBED_BATCH` (default 32) strings per request (`input` array). FastEmbed ingest batches those strings locally.
 - Duplicate files with the same SHA-256 skip embedding (exact-byte duplicates only).
 - `/documents/{id}/text`, `PATCH /documents/{id}`, `PATCH /documents/{id}/metadata`,
-  `list_documents`, `get_document_chunks`, `update_document`, and `update_document_metadata` do
+  `PATCH /documents/{id}/figures/metadata`, `list_documents`, `get_document_chunks`,
+  `update_document`, `update_document_metadata`, and `update_figure_metadata` do
   **not** embed.
 - Every `search_domain_knowledge` call embeds the query (Novita HTTP or local FastEmbed per env; no query-embedding cache).
 - `/upload-media` does not embed.

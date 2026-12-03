@@ -181,6 +181,10 @@ Embedding REST routes (multipart upload, chunked upload, PDF alias, images, dele
 - `PATCH /documents/{doc_id}/metadata` — write or delete verification fields (`set_payload` / JSON
   `null` on whitelist keys; no re-embed; same auth as `DELETE`). Lifecycle field is `doc_status`
   (`active` / `superseded` / `retracted`); `superseded_by` / `supersedes` are rejected here
+- `PATCH /documents/{doc_id}/figures/metadata` — bulk per-figure provenance (`source_url`,
+  `license_id`, `attribution_text`, `license_status`, `media_asset_id`, `caption`) matched by
+  `image_id` (optional `page` / `crop_index`); no re-embed; same auth as `DELETE`. Unknown
+  `image_id` values are reported per item. Fail-closed binary `GET /images/...` is unchanged.
 - `POST /documents/{doc_id}/supersede` — atomically link this document as superseded by `new_doc_id`
   (sets both sides + `doc_status=superseded`; optional `correction_note`)
 - `POST /documents/{doc_id}/unsupersede` — atomically remove that link from both documents (`doc_status` is deleted only when it is `superseded`)
@@ -400,6 +404,30 @@ curl -sS -X PATCH \
   -d '{"verified_by":null}' \
   http://127.0.0.1:8080/documents/{doc_id}/metadata
 # → {"status":"updated","deleted_fields":["verified_by"],…}
+```
+
+### Patch per-figure metadata (`PATCH /documents/{doc_id}/figures/metadata`)
+
+Backfill Kramerius (or other) provenance onto already-ingested `pdf_figure` / `pdf_image`
+records without re-embedding. Same auth as `DELETE`. Each item is matched by `image_id`.
+Optional 0-based `page` / `page_number`, `figure_id`, and `crop_index` (index among figures
+on that page) are extra constraints. Allowed fields: `source_url`, `license_id`,
+`attribution_text`, `license_status`, `media_asset_id`, `caption`. Unknown `image_id` values
+are returned as `not_found` items; the rest of the batch still applies. Repeating the same
+body is idempotent (`unchanged`). Binary `GET /images/{doc_id}/{image_id}` stays fail-closed
+(empty / hidden `license_status`, or `license_id` `Copyright` / `Unknown` → **403**).
+
+MCP `update_figure_metadata` mirrors this. Search hits (`search_domain_knowledge` JSON,
+`search_with_context`, `get_document_chunks`, `get_document_images` figures) always expose
+`page` / `page_number` and `source_url`, falling back to document-level `source_url` when
+the chunk or figure has none.
+
+```bash
+curl -sS -X PATCH \
+  -H "Authorization: Bearer $RAG_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"figures":[{"image_id":"9981e4e524e1b54c","page":0,"source_url":"https://kramerius.example/uuid","license_id":"PD","attribution_text":"Volné směry","license_status":"published"}]}' \
+  http://127.0.0.1:8080/documents/{doc_id}/figures/metadata
 ```
 
 ### Supersede a document (`POST /documents/{doc_id}/supersede`)

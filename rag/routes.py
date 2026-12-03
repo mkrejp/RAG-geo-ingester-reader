@@ -61,6 +61,11 @@ from rag.document_replace import (
 )
 from rag.document_supersede import supersede_document, unsupersede_document
 from rag.embeddings import embedding_provider_status, validate_embedding_configuration
+from rag.figure_metadata import (
+    MAX_FIGURE_METADATA_BATCH,
+    FigureMetadataError,
+    patch_figures_metadata,
+)
 from rag.google_oauth import current_user
 from rag.image_delivery import resolve_image_delivery
 from rag.image_embed import image_embedding_enabled
@@ -175,6 +180,66 @@ class PatchDocumentRequest(BaseModel):
         default=None,
         description="Custom metadata to merge. Null values remove a key.",
     )
+
+
+class FigureMetadataItem(BaseModel):
+    """One per-figure metadata update matched by ``image_id``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image_id: str = Field(..., min_length=1, max_length=64)
+    page: int | None = Field(
+        default=None,
+        ge=0,
+        description="Optional 0-based page matcher (alias of page_number).",
+    )
+    page_number: int | None = Field(
+        default=None,
+        ge=0,
+        description="Optional 0-based page matcher.",
+    )
+    figure_id: str | None = Field(default=None, min_length=1, max_length=128)
+    crop_index: int | None = Field(
+        default=None,
+        ge=0,
+        description="Optional 0-based crop index among figures on the same page.",
+    )
+    source_url: str | None = Field(default=None, max_length=2048)
+    license_id: str | None = Field(default=None, max_length=64)
+    attribution_text: str | None = Field(default=None, max_length=4000)
+    license_status: str | None = Field(default=None, max_length=64)
+    media_asset_id: str | None = Field(default=None, max_length=64)
+    caption: str | None = Field(default=None, max_length=4000)
+
+
+class PatchFiguresMetadataRequest(BaseModel):
+    """Body for ``PATCH /documents/{doc_id}/figures/metadata``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    figures: list[FigureMetadataItem] = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_FIGURE_METADATA_BATCH,
+        description="Batch of per-figure metadata updates.",
+    )
+    dry_run: bool = Field(
+        default=False,
+        description="When true, report matches without writing.",
+    )
+
+
+class PatchFiguresMetadataResponse(BaseModel):
+    """Success body for ``PATCH /documents/{doc_id}/figures/metadata``."""
+
+    status: str = Field(..., description="Always ``updated`` on success.")
+    doc_id: str
+    dry_run: bool = False
+    updated: int
+    unchanged: int
+    not_found: int
+    count: int
+    figures: list[dict[str, Any]]
 
 
 class PatchDocumentMetadataResponse(BaseModel):
@@ -1390,6 +1455,51 @@ def patch_document_metadata_http(
         raise HTTPException(status_code=500, detail=f"Patch failed: {exc}") from exc
     _record_http(route="documents_metadata_patch", ok=True)
     return _maybe_attach_sync_push(request, result)
+
+
+@router.patch(
+    "/documents/{doc_id}/figures/metadata",
+    response_model=PatchFiguresMetadataResponse,
+    dependencies=[Depends(require_embed_access)],
+)
+def patch_figures_metadata_http(
+    doc_id: str,
+    body: PatchFiguresMetadataRequest,
+    request: Request,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Update per-figure provenance fields without re-embedding or re-ingest.
+
+    Matches each item by ``image_id``. Optional ``page`` / ``page_number``
+    (0-based), ``figure_id``, and ``crop_index`` are extra constraints.
+    Unknown ``image_id`` values are returned as ``not_found`` items; the
+    rest of the batch still applies. Same auth as
+    ``PATCH /documents/{doc_id}/metadata``. Does not change vectors,
+    ``doc_id``, or fail-closed binary serving.
+    """
+    do_dry_run = bool(body.dry_run or dry_run)
+    try:
+        result = patch_figures_metadata(
+            storage=_storage(request),
+            qdrant=_qdrant(request),
+            collection_name=COLLECTION_NAME,
+            doc_id=doc_id,
+            figures=[item.model_dump(exclude_none=True) for item in body.figures],
+            dry_run=do_dry_run,
+        )
+    except DocumentNotFoundError:
+        _record_http(
+            route="documents_figures_metadata_patch", ok=False, error="not found"
+        )
+        raise HTTPException(status_code=404, detail="Document not found") from None
+    except FigureMetadataError as exc:
+        _record_http(route="documents_figures_metadata_patch", ok=False, error=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - surface patch failures to clients
+        _record_http(route="documents_figures_metadata_patch", ok=False, error=str(exc))
+        raise HTTPException(status_code=500, detail=f"Patch failed: {exc}") from exc
+    _record_http(route="documents_figures_metadata_patch", ok=True)
+    return _maybe_attach_sync_push(request, result, dry_run=do_dry_run)
 
 
 def _supersede_http_error(exc: DocumentNotFoundError, *, path_doc_id: str) -> NoReturn:

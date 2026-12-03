@@ -41,6 +41,7 @@ def test_mcp_accepts_railway_host_with_token(client):
         "ingest_text",
         "update_document",
         "update_document_metadata",
+        "update_figure_metadata",
         "supersede_document",
         "unsupersede_document",
         "search_domain_knowledge",
@@ -101,6 +102,19 @@ def test_patch_document_metadata_requires_bearer(client):
     assert (
         client.patch(
             "/documents/not-a-real-doc/metadata", json={"reliability": 1}
+        ).status_code
+        == 401
+    )
+
+
+def test_patch_figures_metadata_requires_bearer(client):
+    """PATCH /documents/{doc_id}/figures/metadata should reject missing bearer tokens."""
+    assert (
+        client.patch(
+            "/documents/not-a-real-doc/figures/metadata",
+            json={
+                "figures": [{"image_id": "aaaaaaaaaaaaaaaa", "source_url": "https://x"}]
+            },
         ).status_code
         == 401
     )

@@ -150,6 +150,8 @@ def _prompt_hit(hit: Mapping[str, Any]) -> dict[str, Any]:
         "parent_document": hit.get("parent_document"),
         "source_type": hit.get("source_type"),
         "page_number": hit.get("page_number"),
+        "page": hit.get("page", hit.get("page_number")),
+        "source_url": hit.get("source_url"),
         "score": hit.get("score"),
         "rerank_score": hit.get("rerank_score"),
         "content": content,

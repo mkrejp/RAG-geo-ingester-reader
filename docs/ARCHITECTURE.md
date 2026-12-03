@@ -243,10 +243,11 @@ From `rag/routes.py`, `rag/app.py`, `rag/google_oauth.py`, and `rag/admin_routes
 | `POST` | `/documents/{doc_id}/versions/{n}/restore` | same as `/upload` | Restore version `n` via the same safe replace path (archives current first). Required `reason`. `200` / `400` / `404`; `401`/`503` |
 | `PATCH` | `/documents/{doc_id}` | same as `/upload` | In-place metadata edit (`filename`, `extra`). Catalog + Qdrant `set_payload` only. `200` updated; `400`/`404`; `401`/`503` |
 | `PATCH` | `/documents/{doc_id}/metadata` | same as `/upload` | Verification fields (`set_payload` / JSON `null` delete). Lifecycle field is `doc_status` (catalog ingest `status` stays `ready`). Link fields are **400**. `doc_status` null/`active` while linked is **400**. `200` includes `updated_fields`, `deleted_fields`, `truncated`; `400`/`404`; `401`/`503` |
+| `PATCH` | `/documents/{doc_id}/figures/metadata` | same as `/upload` | Bulk per-figure provenance via `set_payload`. Match by `image_id`; optional page / `figure_id` / `crop_index`. Unknown IDs are `not_found`. No re-embed. `200` / `400` / `404`; `401`/`503` |
 | `POST` | `/documents/{doc_id}/supersede` | same as `/upload` | Atomic both-sides link: old `superseded_by` + `doc_status=superseded`, new `supersedes` list. Optional `correction_note` (truncated at 500). Cycles/self/overwrite/hidden replacement **400**; missing new ID **404**. Second-write failure rolls back the first. No re-embed |
 | `POST` | `/documents/{doc_id}/unsupersede` | same as `/upload` | Atomic unlink: clear old `superseded_by` and remove old from new `supersedes`. Deletes `doc_status` only when it is `superseded` (keeps `retracted`). Leaves `correction_note` and verification. Idempotent |
 | `DELETE` | `/documents/{doc_id}` | same as `/upload` | Remove files (including `images/` and `versions/{doc_id}/`), catalog row, and Qdrant points. `200` `{"status":"deleted","doc_id","filename","chunks_removed"}`; `409` `{message, linked_ids}` if supersession links remain; `404` if missing; `401`/`503` if unauthorized |
-| `GET` | `/images/{doc_id}/{image_id}` | same as `/upload` | Extracted PDF image bytes; `413` if larger than 50 MiB |
+| `GET` | `/images/{doc_id}/{image_id}` | same as `/upload` | Extracted PDF image bytes; **403** when `license_status` is empty/hidden or `license_id` is `Copyright`/`Unknown`; `413` if larger than 50 MiB |
 | `GET` | `/` | None | Redirect to `/ui/` |
 | `GET` | `/ui/` | Google session | RAG console; redirects to `/auth/login` if unsigned-in, or `?error=not_configured` if OAuth env is missing |
 | `GET` | `/auth/*` | mixed | Google OAuth login, callback, logout, `/auth/me` (session), `/auth/status` (public) |
@@ -286,6 +287,11 @@ metadata PATCH, and DELETE **inside one process**.
 `set_payload` only (no re-embedding). `patch_document_metadata` writes RAGloader verification
 fields the same way (chunks get full fields including `verification[]`; `pdf_figure` /
 `pdf_image` points get only `figure_payload_fields` — flat keys, no nested `verification[]`).
+`rag.figure_metadata.patch_figures_metadata` (`PATCH /documents/{doc_id}/figures/metadata`,
+MCP `update_figure_metadata`) patches per-figure provenance (`source_url`, `license_id`,
+`attribution_text`, `license_status`, `media_asset_id`, `caption`) by `image_id` without
+re-embedding. Unknown `image_id` values are per-item `not_found` (HTTP 200); repeating the
+same body is `unchanged`. Fail-closed binary serving is unchanged.
 
 **JSON `null` deletes (HTTP and MCP `update_document_metadata`).** Non-null values use
 `set_payload` on chunk/image and figure points and merge into catalog `extra`. A JSON `null` on a
@@ -332,7 +338,7 @@ JSON-RPC error with HTTP 403 (even if `APP_MODE` is `ingester` / `all`).
 | `search_domain_knowledge`, `search_images`, `chat_helper` | Yes | Yes |
 | `search_with_context`, `get_document_context`, `search_catalog_documents` | Yes | Yes |
 | `list_links`, `link_stats`, `list_image_records`, `list_geo_refinements`, `image_record_stats` | Yes | Yes |
-| `ingest_text`, `update_document`, `update_document_metadata` | **No** | Yes |
+| `ingest_text`, `update_document`, `update_document_metadata`, `update_figure_metadata` | **No** | Yes |
 | `supersede_document`, `unsupersede_document` | **No** | Yes |
 | `link_locality`, `verify_link`, `sync_links_to_trails` | **No** | Yes |
 | `verify_image_record`, `reindex_figures` | **No** | Yes |
@@ -357,6 +363,11 @@ Tool behavior:
   on a whitelist key deletes it (`deleted_fields`). `superseded_by` / `supersedes` are rejected.
   Response JSON includes `truncated` field paths when values were clipped.
   Missing ID or invalid fields return an error string.
+- `update_figure_metadata`: calls `patch_figures_metadata`; matches by `image_id` (optional
+  0-based `page` / `page_number`, `figure_id`, `crop_index`). Allowed fields:
+  `source_url`, `license_id`, `attribution_text`, `license_status`, `media_asset_id`,
+  `caption`. Unknown IDs are `not_found` items; missing documents return an error string.
+  No re-embed.
 - `supersede_document` / `unsupersede_document`: atomic both-sides link / unlink with rollback if
   the second write fails; replacement must not be superseded/retracted; unsupersede keeps
   `doc_status=retracted`; no reverse-link auto-write beyond the pair; no re-embed.
@@ -365,7 +376,9 @@ Tool behavior:
   `localities` / `cast_obce` arrays and a default `doc_status` must_not filter for
   superseded/retracted → format `Source:` / `Content:` blocks (OCR image hits included
   when they have text vectors); empty → `"No relevant facts found."`; exceptions →
-  `"Error executing RAG search: ..."`
+  `"Error executing RAG search: ..."` JSON hits include `page` (alias of 0-based
+  `page_number`) and `source_url`, falling back to document-level `source_url`
+  when the chunk or `pdf_figure` payload has none.
 - `chat_helper`: async MCP JSON helper. Retrieve (same `text_vector` path as
   `search_domain_knowledge`) → prepaid Novita `baai/bge-reranker-v2-m3` when
   configured → leftover neighbors as `related_facts`. Optional Gateway

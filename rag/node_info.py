@@ -48,6 +48,7 @@ MCP_WRITE_TOOLS = frozenset(
         "ingest_text",
         "update_document",
         "update_document_metadata",
+        "update_figure_metadata",
         "supersede_document",
         "unsupersede_document",
         "link_locality",
