@@ -164,7 +164,7 @@ def openrouter_chat_completion(
                 "Authorization": f"Bearer {key}",
                 "Content-Type": "application/json",
                 "HTTP-Referer": "https://github.com/mkrejp/fastmcp-rag-timer",
-                "X-Title": "fastmcp-rag-timer-figure-llm",
+                "X-Title": "fastmcp-rag-timer-ragloader-figure",
             },
             json=payload,
             timeout=_CHAT_TIMEOUT_SECONDS,

@@ -102,20 +102,29 @@ with ``FIGURE_SUMMARY_LLM_MODEL`` or ``OPENROUTER_MODEL``.
 BYOK still bills the upstream provider plus OpenRouter's surcharge. Direct
 Novita chat remains cheaper if you never need NVIDIA or failover.
 
-## Optional figure LLM (ingester only)
+## Optional figure LLM (RAGloader / ingester only)
 
-[rag/figure_summary.py](../rag/figure_summary.py) stays **extractive** unless:
+[rag/figure_summary.py](../rag/figure_summary.py) stays **extractive** unless
+RAGloader enables a richer visitor caption on ``pdf_figure`` ingest:
 
-- ``FIGURE_SUMMARY_LLM=openrouter`` (or ``novita`` for direct Novita chat)
-- ``FIGURE_SUMMARY_LLM_PROVIDER=novita`` (default) or ``nvidia``
-- a per-document LLM budget remains
-- the inference key is present and the reply parses as grounded JSON
+- ``FIGURE_SUMMARY_LLM=openrouter`` (preferred for RAGloader; or ``novita``
+  for direct Novita chat)
+- ``FIGURE_SUMMARY_LLM_PROVIDER=novita`` (default BYOK pin) or ``nvidia``
+- ``FIGURE_SUMMARY_LLM_MODEL`` optional (default OpenRouter catalog
+  ``z-ai/glm-4.6``)
+- a per-document LLM budget remains (cache hits do **not** consume it)
+- ``OPENROUTER_API_KEY`` is present and the reply is grounded JSON
 
-Unknown ``FIGURE_SUMMARY_LLM`` values fail closed to ``off``. Failures fall
-back to extractive text. Summaries are metadata on ``pdf_figure`` records; they
-do not write vectors.
+Prompt profile ``ragloader-v1`` asks for a short visitor-facing ``caption``
+plus grounded ``sentences[{text,ref}]`` from labeled ``PAGE_CAPTION`` / ``OCR``
+/ ``SOURCES``. Czech sources bias the system prompt toward Czech. Hallucinated
+captions fail closed to extractive. Summaries are metadata only — they do not
+write vectors. Trails catalog translation stays on direct Novita, not OpenRouter.
 
-Default on Railway: leave the flag off.
+Unknown ``FIGURE_SUMMARY_LLM`` values fail closed to ``off``.
+
+Default on Railway: leave the flag off. Enable only on the **ingester** when
+RAGloader wants richer figure captions.
 
 ## What is already attached
 
