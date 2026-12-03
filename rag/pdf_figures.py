@@ -289,7 +289,11 @@ def detect_caption(
     """Return caption text, label, number, and caption_source."""
     max_gap = resolve_figure_caption_max_gap() * page_height
     fx0, fy0, fx1, fy1 = figure_bbox
-    best: tuple[float, str, str, str, str] | None = None
+    best_gap: float | None = None
+    best_caption = ""
+    best_label = ""
+    best_number = ""
+    best_source = "none"
     for line in lines:
         text = str(line.get("text") or "")
         bbox = line.get("bbox")
@@ -316,16 +320,19 @@ def detect_caption(
             continue
         if not CAPTION_RE.search(text):
             continue
-        best_gap = None if best is None else best[0]
-        if best_gap is None or gap < best_gap:
-            match = CAPTION_RE.search(text)
-            label = match.group(0) if match else None
-            number = match.group(2) if match else None
-            best = (gap, text, label or "", number or "", source)
-    if best is None:
+        if best_gap is not None and gap >= best_gap:
+            continue
+        match = CAPTION_RE.search(text)
+        label = match.group(0) if match else None
+        number = match.group(2) if match else None
+        best_gap = gap
+        best_caption = text
+        best_label = label or ""
+        best_number = number or ""
+        best_source = source
+    if best_gap is None:
         return None, None, None, "none"
-    _gap, caption, label, number, source = best
-    return caption, label or None, number or None, source
+    return best_caption, best_label or None, best_number or None, best_source
 
 
 def _page_texts_from_chunks(chunks: Sequence[Mapping[str, Any]]) -> dict[int, str]:
