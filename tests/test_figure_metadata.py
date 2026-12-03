@@ -191,7 +191,7 @@ def test_bulk_figure_metadata_missing_document(client: TestClient) -> None:
 
 
 def test_figure_metadata_restricted_still_403(client: TestClient) -> None:
-    """Fail-closed binary gating is unchanged after a provenance backfill."""
+    """Restricted stays 403; attributed ``Unknown`` may be served after unrestrict."""
     doc_id, image_id = _ingest_fixture_pdf(client)
     published = client.patch(
         f"/documents/{doc_id}/figures/metadata",
@@ -240,8 +240,27 @@ def test_figure_metadata_restricted_still_403(client: TestClient) -> None:
         },
     )
     assert unknown.status_code == 200, unknown.text
+    allowed_unknown = client.get(f"/images/{doc_id}/{image_id}")
+    assert allowed_unknown.status_code == 200
+    assert allowed_unknown.headers["content-type"].startswith("image/")
+
+    missing_attr = client.patch(
+        f"/documents/{doc_id}/figures/metadata",
+        json={
+            "figures": [
+                {
+                    "image_id": image_id,
+                    "license_id": "Unknown",
+                    "license_status": "published",
+                    "attribution_text": "",
+                }
+            ]
+        },
+    )
+    assert missing_attr.status_code == 200, missing_attr.text
     denied_unknown = client.get(f"/images/{doc_id}/{image_id}")
     assert denied_unknown.status_code == 403
+    assert IMAGE_BINARY_DENIED_DETAIL in denied_unknown.json().get("detail", "")
 
 
 def test_search_source_url_fallback_and_page(

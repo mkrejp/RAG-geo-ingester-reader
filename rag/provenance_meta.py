@@ -78,7 +78,9 @@ _MEDIA_ASSET_ID_RE = re.compile(
 )
 
 HIDDEN_LICENSE_STATUSES = frozenset({"quarantine", "takedown", "restricted"})
-NON_HOSTABLE_LICENSE_IDS = frozenset({"Copyright", "Unknown"})
+ATTRIBUTION_REQUIRED_LICENSE_IDS = frozenset({"Copyright", "Unknown"})
+_CC_BY_NC_PREFIX = "CC-BY-NC"
+_CC_BY_ND_PREFIX = "CC-BY-ND"
 
 
 class ProvenanceMetadataError(DocumentMetadataError):
@@ -299,6 +301,32 @@ def document_provenance_from_extra(extra: Mapping[str, Any] | None) -> dict[str,
     return {key: extra[key] for key in PROVENANCE_KEYS if key in extra}
 
 
+def nonempty_provenance_field(record: Mapping[str, Any], key: str) -> str:
+    """Return a stripped provenance string, or ``""`` when missing."""
+    return str(record.get(key) or "").strip()
+
+
+def hosting_requires_attribution(record: Mapping[str, Any]) -> bool:
+    """Return whether binaries need non-empty ``attribution_text`` (2026-12-03).
+
+    Required for ``Copyright``, ``Unknown``, ``CC-BY-NC*``, ``CC-BY-ND*``, and
+    ``pd_status=pd_us``. ``Permission`` is handled separately (evidence URL).
+    Kramerius ``public`` is an access flag, not a licence, and is ignored here.
+    """
+    license_id = nonempty_provenance_field(record, "license_id")
+    if license_id in ATTRIBUTION_REQUIRED_LICENSE_IDS:
+        return True
+    upper = license_id.upper()
+    if upper.startswith(_CC_BY_NC_PREFIX) or upper.startswith(_CC_BY_ND_PREFIX):
+        return True
+    return nonempty_provenance_field(record, "pd_status") == "pd_us"
+
+
+def permission_evidence_present(record: Mapping[str, Any]) -> bool:
+    """Return whether ``permission_evidence_url`` is a non-empty string."""
+    return bool(nonempty_provenance_field(record, "permission_evidence_url"))
+
+
 def inherit_provenance_for_extracted(
     parent: Mapping[str, Any],
     *,
@@ -323,16 +351,18 @@ def inherit_provenance_for_extracted(
 
 
 def attribution_allows_public_urls(record: Mapping[str, Any]) -> bool:
-    """Return whether binary URLs may be exposed (fail-closed without attribution)."""
-    text = str(record.get("attribution_text") or "").strip()
-    if not text:
+    """Return whether binary URLs may be exposed (fail-closed without attribution).
+
+    ``Copyright`` / ``Unknown`` may expose URLs when attribution is present and
+    ``license_status`` is not hidden. ``Permission`` also needs evidence.
+    """
+    if not nonempty_provenance_field(record, "attribution_text"):
         return False
-    license_status = str(record.get("license_status") or "").strip()
+    license_status = nonempty_provenance_field(record, "license_status")
     if license_status in HIDDEN_LICENSE_STATUSES:
         return False
-    license_id = str(record.get("license_id") or "").strip()
-    if license_id in NON_HOSTABLE_LICENSE_IDS:
-        return False
+    if nonempty_provenance_field(record, "license_id") == "Permission":
+        return permission_evidence_present(record)
     return True
 
 

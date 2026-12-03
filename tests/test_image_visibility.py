@@ -237,21 +237,298 @@ def test_batch_visibility_patch(client: TestClient, rag_root: Path) -> None:
     assert "previous_license_status" in last
 
 
-def test_http_get_denies_copyright_even_when_published(client: TestClient) -> None:
-    """REST binary gate rejects ``Copyright`` per media-licence §6 (no published bypass)."""
-    doc_id, image_id = _ingest_fixture_pdf(client)
-    response = client.patch(
-        f"/documents/{doc_id}/metadata",
-        json={
-            "attribution_text": "fixture test",
-            "license_id": "Copyright",
-            "license_status": "published",
-        },
-    )
-    assert response.status_code == 200
-    denied = client.get(f"/images/{doc_id}/{image_id}")
-    assert denied.status_code == 403
-    assert IMAGE_BINARY_DENIED_DETAIL in denied.json().get("detail", "")
+def _patch_document_provenance(
+    client: TestClient, doc_id: str, fields: dict[str, object]
+) -> None:
+    """PATCH document provenance used by the binary serving gate."""
+    response = client.patch(f"/documents/{doc_id}/metadata", json=fields)
+    assert response.status_code == 200, response.text
+
+
+def _write_document_extra(
+    rag_root: Path, doc_id: str, extra: dict[str, object]
+) -> None:
+    """Merge provenance onto catalog extra without the PATCH validator."""
+    storage = RagStorage(str(rag_root))
+    meta = storage.read_meta(doc_id)
+    assert meta is not None
+    meta.extra.update(extra)
+    storage.write_meta(meta)
+
+
+def _assert_image_get_status(
+    client: TestClient,
+    doc_id: str,
+    image_id: str,
+    expected_status: int,
+) -> None:
+    """Assert ``GET /images/{doc_id}/{image_id}`` status and 403 detail."""
+    response = client.get(f"/images/{doc_id}/{image_id}")
+    assert response.status_code == expected_status, response.text
+    if expected_status == 403:
+        assert IMAGE_BINARY_DENIED_DETAIL in response.json().get("detail", "")
+    elif expected_status == 200:
+        assert response.headers["content-type"].startswith("image/")
+        assert len(response.content) > 100
+
+
+@pytest.mark.parametrize(
+    ("record", "allowed"),
+    [
+        ({}, False),
+        ({"license_id": "CC0-1.0"}, False),
+        ({"license_id": "Copyright", "attribution_text": "© holder"}, False),
+        ({"license_status": "intake"}, True),
+        ({"license_status": "quarantine"}, False),
+        ({"license_status": "takedown"}, False),
+        ({"license_status": "restricted"}, False),
+        (
+            {
+                "license_status": "published",
+                "license_id": "CC0-1.0",
+                "attribution_text": "Public domain",
+            },
+            True,
+        ),
+        ({"license_status": "published", "license_id": "CC0-1.0"}, True),
+        ({"license_status": "published", "license_id": "CC-BY-4.0"}, True),
+        ({"license_status": "published", "license_id": "CC-BY-SA-4.0"}, True),
+        ({"license_status": "published", "license_id": "PD"}, True),
+        (
+            {
+                "license_status": "published",
+                "license_id": "PD",
+                "pd_status": "pd_eu",
+            },
+            True,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "PD",
+                "pd_status": "pd_both",
+            },
+            True,
+        ),
+        ({"license_status": "published", "license_id": "Own"}, True),
+        ({"license_status": "license_check", "license_id": "CC0-1.0"}, True),
+        ({"license_status": "metadata_complete", "license_id": "CC0-1.0"}, True),
+        ({"license_status": "verified", "license_id": "CC0-1.0"}, True),
+        (
+            {
+                "license_status": "quarantine",
+                "license_id": "CC0-1.0",
+                "attribution_text": "Public domain",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "takedown",
+                "license_id": "CC0-1.0",
+                "attribution_text": "Public domain",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "restricted",
+                "license_id": "CC0-1.0",
+                "attribution_text": "Public domain",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "Copyright",
+                "attribution_text": "© holder",
+            },
+            True,
+        ),
+        (
+            {
+                "license_status": "intake",
+                "license_id": "Copyright",
+                "attribution_text": "© holder",
+            },
+            True,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "Copyright",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "Copyright",
+                "attribution_text": "   ",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "restricted",
+                "license_id": "Copyright",
+                "attribution_text": "© holder",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "quarantine",
+                "license_id": "Copyright",
+                "attribution_text": "© holder",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "takedown",
+                "license_id": "Copyright",
+                "attribution_text": "© holder",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "verified",
+                "license_id": "Unknown",
+                "attribution_text": "source unknown, used with credit",
+            },
+            True,
+        ),
+        (
+            {
+                "license_status": "verified",
+                "license_id": "Unknown",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "CC-BY-NC-4.0",
+                "attribution_text": "Author, CC BY-NC 4.0",
+            },
+            True,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "CC-BY-NC-4.0",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "CC-BY-NC-SA-4.0",
+                "attribution_text": "Author, CC BY-NC-SA 4.0",
+            },
+            True,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "cc-by-nc-3.0",
+                "attribution_text": "Author, CC BY-NC 3.0",
+            },
+            True,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "CC-BY-ND-4.0",
+                "attribution_text": "Author, CC BY-ND 4.0",
+            },
+            True,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "CC-BY-ND-4.0",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "PD",
+                "pd_status": "pd_us",
+                "attribution_text": "US public domain scan",
+            },
+            True,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "PD",
+                "pd_status": "pd_us",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "intake",
+                "pd_status": "pd_us",
+                "attribution_text": "US PD",
+            },
+            True,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "Permission",
+                "attribution_text": "© holder, used with permission",
+                "permission_evidence_url": "https://example.test/permission",
+            },
+            True,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "Permission",
+                "attribution_text": "© holder, used with permission",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "Permission",
+                "permission_evidence_url": "https://example.test/permission",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "published",
+                "license_id": "Permission",
+                "attribution_text": "© holder",
+                "permission_evidence_url": "  ",
+            },
+            False,
+        ),
+        (
+            {
+                "license_status": "restricted",
+                "license_id": "Permission",
+                "attribution_text": "© holder",
+                "permission_evidence_url": "https://example.test/permission",
+            },
+            False,
+        ),
+    ],
+)
+def test_image_binary_serving_allowed_matrix(
+    record: dict[str, object], allowed: bool
+) -> None:
+    """Cover allowed and blocked combinations for authenticated binary serving."""
+    assert image_binary_serving_allowed(record) is allowed
 
 
 def test_image_binary_serving_fail_closed_on_empty_status() -> None:
@@ -260,25 +537,214 @@ def test_image_binary_serving_fail_closed_on_empty_status() -> None:
     assert image_binary_serving_allowed({"license_id": "CC0-1.0"}) is False
 
 
-def test_image_binary_serving_denies_copyright_and_unknown_id() -> None:
-    """§6: ``Copyright`` / ``Unknown`` ``license_id`` blocks bytes even when published."""
-    assert (
-        image_binary_serving_allowed(
-            {"license_id": "Copyright", "license_status": "published"}
-        )
-        is False
-    )
-    assert (
-        image_binary_serving_allowed(
-            {"license_id": "Unknown", "license_status": "verified"}
-        )
-        is False
-    )
-
-
 def test_image_binary_serving_allows_intake_after_ingest_default() -> None:
     """Figures from the #59 inherit path (``intake`` only) may serve authenticated bytes."""
     assert image_binary_serving_allowed({"license_status": "intake"}) is True
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected_status"),
+    [
+        (
+            {
+                "attribution_text": "© holder / source",
+                "license_id": "Copyright",
+                "license_status": "published",
+            },
+            200,
+        ),
+        (
+            {
+                "attribution_text": "",
+                "license_id": "Copyright",
+                "license_status": "published",
+            },
+            403,
+        ),
+        (
+            {
+                "attribution_text": "source unknown, used with credit",
+                "license_id": "Unknown",
+                "license_status": "published",
+            },
+            200,
+        ),
+        (
+            {
+                "license_id": "Unknown",
+                "license_status": "published",
+            },
+            403,
+        ),
+        (
+            {
+                "attribution_text": "© holder, used with permission",
+                "license_id": "Permission",
+                "license_status": "published",
+                "permission_evidence_url": "https://example.test/permission",
+            },
+            200,
+        ),
+        (
+            {
+                "attribution_text": "US public domain scan",
+                "license_id": "PD",
+                "pd_status": "pd_us",
+                "license_status": "published",
+            },
+            200,
+        ),
+        (
+            {
+                "license_id": "PD",
+                "pd_status": "pd_us",
+                "license_status": "published",
+            },
+            403,
+        ),
+        (
+            {
+                "attribution_text": "fixture test",
+                "license_id": "CC0-1.0",
+                "license_status": "published",
+            },
+            200,
+        ),
+        (
+            {
+                "license_id": "CC-BY-4.0",
+                "license_status": "published",
+            },
+            200,
+        ),
+        (
+            {
+                "license_id": "Own",
+                "license_status": "published",
+            },
+            200,
+        ),
+    ],
+)
+def test_http_get_image_serving_policy(
+    client: TestClient,
+    metadata: dict[str, object],
+    expected_status: int,
+) -> None:
+    """``GET /images`` follows the 2026-12-03 attribution hosting rule."""
+    doc_id, image_id = _ingest_fixture_pdf(client)
+    _patch_document_provenance(client, doc_id, metadata)
+    _assert_image_get_status(client, doc_id, image_id, expected_status)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {
+            "license_id": "Permission",
+            "license_status": "published",
+            "attribution_text": "© holder, used with permission",
+        },
+        {
+            "license_id": "Permission",
+            "license_status": "published",
+            "permission_evidence_url": "https://example.test/permission",
+        },
+    ],
+)
+def test_http_get_permission_incomplete_is_403(
+    client: TestClient, rag_root: Path, extra: dict[str, object]
+) -> None:
+    """Permission without evidence or without attribution stays fail-closed."""
+    doc_id, image_id = _ingest_fixture_pdf(client)
+    _write_document_extra(rag_root, doc_id, extra)
+    _assert_image_get_status(client, doc_id, image_id, 403)
+
+
+@pytest.mark.parametrize(
+    ("license_id", "attribution_text"),
+    [
+        ("CC-BY-NC-4.0", "Author, CC BY-NC 4.0"),
+        ("CC-BY-ND-4.0", "Author, CC BY-ND 4.0"),
+    ],
+)
+def test_http_get_nc_nd_requires_attribution(
+    client: TestClient,
+    rag_root: Path,
+    license_id: str,
+    attribution_text: str,
+) -> None:
+    """``CC-BY-NC*`` / ``CC-BY-ND*`` are served only with non-empty attribution."""
+    doc_id, image_id = _ingest_fixture_pdf(client)
+    _write_document_extra(
+        rag_root,
+        doc_id,
+        {
+            "license_id": license_id,
+            "license_status": "published",
+        },
+    )
+    _assert_image_get_status(client, doc_id, image_id, 403)
+    _write_document_extra(
+        rag_root,
+        doc_id,
+        {
+            "license_id": license_id,
+            "license_status": "published",
+            "attribution_text": attribution_text,
+        },
+    )
+    _assert_image_get_status(client, doc_id, image_id, 200)
+
+
+@pytest.mark.parametrize("hidden_status", ["quarantine", "takedown", "restricted"])
+def test_http_get_hidden_license_status_is_403(
+    client: TestClient, hidden_status: str
+) -> None:
+    """Manual restrict / quarantine / takedown always deny binaries."""
+    doc_id, image_id = _ingest_fixture_pdf(client)
+    _publish_document_for_hosting(client, doc_id)
+    response = client.patch(
+        f"/images/{doc_id}/{image_id}/visibility",
+        json={
+            "restricted": True,
+            "license_status": hidden_status,
+            "reason": "policy",
+            "decided_by": "test-operator",
+        },
+    )
+    assert response.status_code == 200, response.text
+    _assert_image_get_status(client, doc_id, image_id, 403)
+
+
+def test_http_get_attributed_copyright_still_respects_restrict(
+    client: TestClient,
+) -> None:
+    """Attributed ``Copyright`` is still 403 after a manual restrict."""
+    doc_id, image_id = _ingest_fixture_pdf(client)
+    _patch_document_provenance(
+        client,
+        doc_id,
+        {
+            "attribution_text": "© holder / source",
+            "license_id": "Copyright",
+            "license_status": "published",
+        },
+    )
+    _assert_image_get_status(client, doc_id, image_id, 200)
+    _patch_restrict(client, doc_id, image_id)
+    _assert_image_get_status(client, doc_id, image_id, 403)
+    restore = client.patch(
+        f"/images/{doc_id}/{image_id}/visibility",
+        json={
+            "restricted": False,
+            "license_status": "published",
+            "reason": "cleared",
+            "decided_by": "test-operator",
+        },
+    )
+    assert restore.status_code == 200
+    _assert_image_get_status(client, doc_id, image_id, 200)
 
 
 def test_visibility_audit_records_previous_on_unrestrict(client: TestClient) -> None:

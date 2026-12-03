@@ -15,6 +15,7 @@ from rag.provenance_meta import (
     ProvenanceMetadataError,
     attribution_allows_public_urls,
     build_image_delivery_urls,
+    hosting_requires_attribution,
     inherit_provenance_for_extracted,
     merge_ingest_metadata,
     normalize_provenance_metadata,
@@ -89,14 +90,14 @@ def test_inherit_provenance_sets_image_sha256() -> None:
     assert child["sha256"] != parent["sha256"]
 
 
-def test_attribution_denies_copyright_even_when_published() -> None:
-    """§6: ``Copyright``/``Unknown`` must not expose URLs even with ``published``."""
+def test_attribution_allows_copyright_when_attributed() -> None:
+    """Attributed ``Copyright`` may expose delivery URLs (2026-12-03)."""
     record = {
         "license_id": "Copyright",
         "license_status": "published",
         "attribution_text": "© holder",
     }
-    assert attribution_allows_public_urls(record) is False
+    assert attribution_allows_public_urls(record) is True
     urls = build_image_delivery_urls(
         record,
         doc_id="doc",
@@ -104,7 +105,42 @@ def test_attribution_denies_copyright_even_when_published() -> None:
         public_base_url="https://rag.example",
         media_public_base_url=None,
     )
-    assert urls["url"] is None
+    assert urls["url"] == "https://rag.example/images/doc/img"
+
+
+def test_attribution_denies_permission_without_evidence() -> None:
+    """``Permission`` URLs stay hidden unless ``permission_evidence_url`` is set."""
+    record = {
+        "license_id": "Permission",
+        "license_status": "published",
+        "attribution_text": "© holder, used with permission",
+    }
+    assert attribution_allows_public_urls(record) is False
+    record["permission_evidence_url"] = "https://example.test/permission"
+    assert attribution_allows_public_urls(record) is True
+
+
+@pytest.mark.parametrize(
+    ("record", "required"),
+    [
+        ({"license_id": "Copyright"}, True),
+        ({"license_id": "Unknown"}, True),
+        ({"license_id": "CC-BY-NC-4.0"}, True),
+        ({"license_id": "CC-BY-ND-4.0"}, True),
+        ({"pd_status": "pd_us"}, True),
+        ({"license_id": "CC0-1.0"}, False),
+        ({"license_id": "CC-BY-4.0"}, False),
+        ({"license_id": "CC-BY-SA-4.0"}, False),
+        ({"license_id": "PD", "pd_status": "pd_eu"}, False),
+        ({"license_id": "Own"}, False),
+        ({"license_id": "Permission"}, False),
+    ],
+)
+def test_hosting_requires_attribution_classes(
+    record: dict[str, object], required: bool
+) -> None:
+    """Copyrighted/non-PD classes require attribution; PD/CC0/BY do not."""
+    assert hosting_requires_attribution(record) is required
 
 
 def test_fail_closed_without_attribution() -> None:

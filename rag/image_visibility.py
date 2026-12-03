@@ -17,10 +17,12 @@ from rag.page_ids import parse_page_image_id
 from rag.provenance_meta import (
     HIDDEN_LICENSE_STATUSES,
     LICENSE_STATUS_VALUES,
-    NON_HOSTABLE_LICENSE_IDS,
     PROVENANCE_KEYS,
     document_provenance_from_extra,
+    hosting_requires_attribution,
+    nonempty_provenance_field,
     normalize_provenance_metadata,
+    permission_evidence_present,
 )
 from rag.qdrant_scan import iter_scrolled_points
 from rag.storage import DocumentMeta, ImageMeta, RagStorage
@@ -62,15 +64,28 @@ def image_provenance_record(
 
 
 def image_binary_serving_allowed(record: Mapping[str, Any]) -> bool:
-    """Return whether authenticated HTTP/MCP may return image bytes (media-licence §6)."""
-    status = str(record.get("license_status") or "").strip()
-    if not status:
+    """Return whether authenticated HTTP/MCP may return image bytes.
+
+    Fail-closed (HTTP 403) when:
+
+    * ``license_status`` is missing/empty, or is ``quarantine`` / ``takedown`` /
+      ``restricted`` (manual restrict remains blocked);
+    * ``license_id`` is ``Copyright``, ``Unknown``, ``CC-BY-NC*``, ``CC-BY-ND*``,
+      or ``pd_status`` is ``pd_us``, and ``attribution_text`` is empty;
+    * ``license_id`` is ``Permission`` and ``permission_evidence_url`` or
+      ``attribution_text`` is empty.
+
+    PD / CC0 / Own / CC-BY / CC-BY-SA and ingest ``intake`` defaults stay allowed
+    without extra attribution (2026-12-03 hosting policy).
+    """
+    status = nonempty_provenance_field(record, "license_status")
+    if not status or status in HIDDEN_LICENSE_STATUSES:
         return False
-    if status in HIDDEN_LICENSE_STATUSES:
-        return False
-    license_id = str(record.get("license_id") or "").strip()
-    if license_id in NON_HOSTABLE_LICENSE_IDS:
-        return False
+    attribution = nonempty_provenance_field(record, "attribution_text")
+    if nonempty_provenance_field(record, "license_id") == "Permission":
+        return bool(attribution and permission_evidence_present(record))
+    if hosting_requires_attribution(record):
+        return bool(attribution)
     return True
 
 
