@@ -129,6 +129,23 @@ def _safe_sync_push_after_links(
         return {"pushed": False, "error": "sync_hook_crashed"}
 
 
+def _attach_sync_push(
+    result: dict[str, Any],
+    storage: RagStorage,
+    qdrant: QdrantClient,
+    *,
+    dry_run: bool,
+    mutated: bool,
+) -> dict[str, Any]:
+    """Attach ``sync_push`` after a live MCP mutation. Never raises."""
+    if dry_run or not mutated:
+        return result
+    sync_result = _safe_sync_push_after_links(storage, qdrant)
+    if sync_result is not None:
+        result["sync_push"] = sync_result
+    return result
+
+
 def _safe_trails_objects_forward(
     storage: RagStorage,
     *,
@@ -1969,14 +1986,19 @@ def register_mcp_tools(
                             force=force,
                         )
                         totals += int(result.get("figures_reindexed") or 0)
-                    return json.dumps(
-                        {
-                            "status": "ok",
-                            "figures_reindexed": totals,
-                            "dry_run": dry_run,
-                        },
-                        ensure_ascii=False,
+                    payload: dict[str, Any] = {
+                        "status": "ok",
+                        "figures_reindexed": totals,
+                        "dry_run": dry_run,
+                    }
+                    _attach_sync_push(
+                        payload,
+                        storage,
+                        qdrant,
+                        dry_run=bool(dry_run),
+                        mutated=totals > 0,
                     )
+                    return json.dumps(payload, ensure_ascii=False)
                 if not doc_id.strip():
                     return "Error reindex_figures: doc_id required unless all=true"
                 result = reindex_figures_for_doc(
@@ -1986,6 +2008,13 @@ def register_mcp_tools(
                     doc_id=doc_id.strip(),
                     dry_run=bool(dry_run),
                     force=force,
+                )
+                _attach_sync_push(
+                    result,
+                    storage,
+                    qdrant,
+                    dry_run=bool(dry_run),
+                    mutated=int(result.get("figures_reindexed") or 0) > 0,
                 )
                 return json.dumps(result, ensure_ascii=False)
             except ImageRecordPayloadError as exc:

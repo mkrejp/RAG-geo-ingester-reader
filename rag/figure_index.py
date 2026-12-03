@@ -22,9 +22,10 @@ from rag.payloads import (
 from rag.pdf_figures import BuiltFigure, iterate_figure_records
 from rag.pdf_io import PdfSource
 from rag.provenance_meta import inherit_provenance_for_extracted
+from rag.publish.diff import FIGURES_CONTENT_FINGERPRINT_KEY, canonical_json_digest
 from rag.qdrant_backend import upsert_points_batched
 from rag.qdrant_scan import iter_scrolled_points
-from rag.storage import RagStorage
+from rag.storage import DocumentMeta, RagStorage
 from rag.vectorstore import (
     build_named_vector,
     document_lifecycle_filter,
@@ -281,6 +282,40 @@ def index_pdf_figures(
     return count, skip_keys
 
 
+def compute_figures_content_fingerprint(
+    meta: DocumentMeta,
+    figure_payloads: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
+    """Return a deterministic digest of indexed ``pdf_figure`` point identity.
+
+    Included in both catalog and content fingerprints (when persisted) so a
+    reindex is classified as a full upsert that ships figure vectors. Untouched
+    documents omit this extra key and keep a content digest of ``sha256`` only.
+    """
+    items: list[dict[str, Any]] = []
+    for payload in figure_payloads or ():
+        figure_id = str(payload.get("figure_id") or "")
+        items.append(
+            {
+                "figure_id": figure_id,
+                "point_id": (
+                    stable_figure_point_id(meta.doc_id, figure_id) if figure_id else ""
+                ),
+                "image_id": str(payload.get("image_id") or ""),
+                "image_sha256": str(payload.get("image_sha256") or ""),
+                "text": str(payload.get("text") or payload.get("caption") or ""),
+            }
+        )
+    items.sort(key=lambda row: (str(row["figure_id"]), str(row["image_id"])))
+    return canonical_json_digest(
+        {
+            "figure_index_version": int(getattr(meta, "figure_index_version", 0) or 0),
+            "figures_count": int(getattr(meta, "figures_count", 0) or 0),
+            "figures": items,
+        }
+    )
+
+
 def reindex_figures_for_doc(
     *,
     storage: RagStorage,
@@ -338,6 +373,15 @@ def reindex_figures_for_doc(
     meta.figure_index_version = FIGURE_INDEX_VERSION
     meta.figures_count = count
     meta.figures_status = "done"
+    if count > 0:
+        extra = dict(meta.extra)
+        extra[FIGURES_CONTENT_FINGERPRINT_KEY] = compute_figures_content_fingerprint(
+            meta,
+            figure_payloads=list_figure_payloads_for_doc(
+                qdrant, collection_name=collection_name, doc_id=doc_id
+            ),
+        )
+        meta.extra = extra
     storage.write_meta(meta)
     return {"status": "ok", "doc_id": doc_id, "figures_reindexed": count}
 

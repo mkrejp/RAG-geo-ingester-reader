@@ -19,8 +19,9 @@ SKIP_PREFIXES = (
     "qdrant/",  # points synced separately; directory replace is baseline-only
 )
 
-# Fields that affect reader visibility / catalog parity beyond content bytes.
-# Content ``sha256`` is always included separately.
+# Historically hashed extra keys. Remaining non-transient ``meta.extra`` keys
+# (PATCH /documents extra, provenance/license, figure fingerprints) are also
+# hashed when present so untouched docs without those keys keep the same digest.
 _FINGERPRINT_META_KEYS = (
     "filename",
     "doc_status",
@@ -35,6 +36,14 @@ _FINGERPRINT_META_KEYS = (
     "evidence_source_type",
     "tags",
 )
+
+# Operational extra keys that must not open a catalog diff by themselves.
+_FINGERPRINT_TRANSIENT_EXTRA_KEYS = frozenset({"ingest_error"})
+
+# Persisted on ``meta.extra`` after per-figure metadata PATCH (catalog only).
+FIGURES_METADATA_FINGERPRINT_KEY = "figures_metadata_fingerprint"
+# Persisted on ``meta.extra`` after ``reindex_figures`` (catalog + content).
+FIGURES_CONTENT_FINGERPRINT_KEY = "figures_content_fingerprint"
 
 # Document-level fields stored on ``meta.json`` (not only ``extra``) that affect
 # reader catalog parity and search filters.
@@ -88,8 +97,26 @@ def iter_publishable_files(rag_root: Path) -> Iterable[Path]:
         yield path
 
 
+def canonical_json_digest(payload: object) -> str:
+    """Return SHA-256 of canonical JSON (sorted keys, compact separators)."""
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _meta_fingerprint_payload(meta: DocumentMeta) -> dict[str, Any]:
-    """Return the stable subset of metadata hashed into a catalog fingerprint."""
+    """Return the stable subset of metadata hashed into a catalog fingerprint.
+
+    Includes historically hashed lifecycle/verification keys plus every other
+    non-transient ``meta.extra`` key when present (``source_url``, license /
+    provenance, custom PATCH extra, figure fingerprints). Missing optional
+    keys are omitted so untouched documents keep a backward-compatible digest.
+    """
     extra = meta.extra if isinstance(meta.extra, Mapping) else {}
     payload: dict[str, Any] = {
         "sha256": str(meta.sha256 or ""),
@@ -102,8 +129,12 @@ def _meta_fingerprint_payload(meta: DocumentMeta) -> dict[str, Any]:
                 payload[key] = value
         elif value is not None:
             payload[key] = value
-    for key in _FINGERPRINT_META_KEYS:
+    hashed_extra_keys = set(_FINGERPRINT_META_KEYS)
+    hashed_extra_keys.update(extra.keys())
+    for key in hashed_extra_keys:
         if key in {"sha256", "filename"}:
+            continue
+        if key in _FINGERPRINT_TRANSIENT_EXTRA_KEYS:
             continue
         if key in extra:
             payload[key] = extra[key]
@@ -114,29 +145,15 @@ def document_catalog_fingerprint(meta: DocumentMeta) -> str:
     """Return a composite fingerprint for one document.
 
     Hashes content ``sha256`` together with lifecycle / verification fields so
-    metadata-only patches (e.g. ``reliability``) still produce a catalog diff
-    when the file content digest is unchanged.
+    metadata-only patches (e.g. ``reliability``, ``source_url``) still produce
+    a catalog diff when the file content digest is unchanged.
     """
-    canonical = json.dumps(
-        _meta_fingerprint_payload(meta),
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return canonical_json_digest(_meta_fingerprint_payload(meta))
 
 
 def _legacy_content_sha_fingerprint(sha: str) -> str:
     """Hash index ``sha256`` when ``meta.json`` is missing."""
-    return hashlib.sha256(
-        json.dumps(
-            {"sha256": sha},
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    ).hexdigest()
+    return canonical_json_digest({"sha256": sha})
 
 
 def _fingerprint_map_for_storage(
@@ -164,16 +181,17 @@ def document_content_fingerprint(meta: DocumentMeta) -> str:
     """Return a content-only digest (processed bytes ``sha256``).
 
     Used with the reader ``documents_content`` catalog map to detect
-    metadata-only drift without re-shipping embedding vectors.
+    metadata-only drift without re-shipping embedding vectors. Optional
+    ``figures_content_fingerprint`` is included only when present so a
+    figure reindex is a full upsert; metadata-only patches omit it.
     """
     sha = str(meta.sha256 or "")
-    canonical = json.dumps(
-        {"sha256": sha},
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    payload: dict[str, Any] = {"sha256": sha}
+    extra = meta.extra if isinstance(meta.extra, Mapping) else {}
+    figures_fp = extra.get(FIGURES_CONTENT_FINGERPRINT_KEY)
+    if figures_fp:
+        payload[FIGURES_CONTENT_FINGERPRINT_KEY] = figures_fp
+    return canonical_json_digest(payload)
 
 
 def content_catalog_fingerprint(storage: RagStorage) -> dict[str, str]:

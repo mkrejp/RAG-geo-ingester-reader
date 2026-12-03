@@ -240,6 +240,8 @@ class PatchFiguresMetadataResponse(BaseModel):
     not_found: int
     count: int
     figures: list[dict[str, Any]]
+    sync_push: dict[str, Any] | None = None
+    trails_objects: dict[str, Any] | None = None
 
 
 class PatchDocumentMetadataResponse(BaseModel):
@@ -266,6 +268,8 @@ class PatchDocumentMetadataResponse(BaseModel):
         ),
     )
     meta: dict[str, Any]
+    sync_push: dict[str, Any] | None = None
+    trails_objects: dict[str, Any] | None = None
 
 
 class SupersedeDocumentRequest(BaseModel):
@@ -373,6 +377,8 @@ class PatchDocumentResponse(BaseModel):
         description="locality_links points whose parent_document was patched.",
     )
     meta: dict[str, Any]
+    sync_push: dict[str, Any] | None = None
+    trails_objects: dict[str, Any] | None = None
 
 
 def _storage(request: Request) -> RagStorage:

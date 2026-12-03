@@ -272,6 +272,12 @@ def test_openapi_documents_figures_metadata_patch_route(client: TestClient) -> N
     assert (
         components["PatchFiguresMetadataRequest"].get("additionalProperties") is False
     )
+    assert "sync_push" in components["PatchFiguresMetadataResponse"].get(
+        "properties", {}
+    )
+    assert "trails_objects" in components["PatchFiguresMetadataResponse"].get(
+        "properties", {}
+    )
 
 
 def test_openapi_documents_metadata_patch_route(client: TestClient) -> None:
@@ -289,6 +295,8 @@ def test_openapi_documents_metadata_patch_route(client: TestClient) -> None:
     schema_body = payload["components"]["schemas"]["PatchDocumentMetadataResponse"]
     assert "truncated" in schema_body.get("properties", {})
     assert "deleted_fields" in schema_body.get("properties", {})
+    assert "sync_push" in schema_body.get("properties", {})
+    assert "trails_objects" in schema_body.get("properties", {})
 
 
 def test_openapi_documents_patch_route(client: TestClient) -> None:
@@ -303,6 +311,12 @@ def test_openapi_documents_patch_route(client: TestClient) -> None:
         ref = schema.get("anyOf", [{}])[0].get("$ref", "")
     assert ref.endswith("PatchDocumentResponse")
     assert "PatchDocumentResponse" in payload["components"]["schemas"]
+    assert "sync_push" in payload["components"]["schemas"]["PatchDocumentResponse"].get(
+        "properties", {}
+    )
+    assert "trails_objects" in payload["components"]["schemas"][
+        "PatchDocumentResponse"
+    ].get("properties", {})
     assert "PatchDocumentRequest" in payload["components"]["schemas"]
     request_schema = payload["components"]["schemas"]["PatchDocumentRequest"]
     assert request_schema.get("additionalProperties") is False

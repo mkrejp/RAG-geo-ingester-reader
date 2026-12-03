@@ -18,6 +18,7 @@ from rag.image_visibility import (
 )
 from rag.logging_setup import get_logger
 from rag.provenance_meta import PROVENANCE_KEYS, normalize_provenance_metadata
+from rag.publish.diff import FIGURES_METADATA_FINGERPRINT_KEY, canonical_json_digest
 from rag.storage import DocumentMeta, ImageMeta, RagStorage
 from rag.verification_meta import DocumentMetadataError
 
@@ -279,6 +280,58 @@ def _unchanged(current: Mapping[str, Any], fields: Mapping[str, Any]) -> bool:
     return True
 
 
+def _figure_metadata_subset(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the provenance/caption fields hashed into the figure digest."""
+    subset: dict[str, Any] = {}
+    image_id = str(row.get("image_id") or "").strip()
+    if image_id:
+        subset["image_id"] = image_id
+    for key in sorted(ALLOWED_FIGURE_METADATA_FIELDS):
+        if key in row:
+            subset[key] = row[key]
+    return subset
+
+
+def compute_figures_metadata_fingerprint(
+    meta: DocumentMeta,
+    figure_payloads: Sequence[Mapping[str, Any]] | None = None,
+    field_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+) -> str:
+    """Return a deterministic digest of per-figure provenance metadata.
+
+    Catalog image rows, Qdrant ``pdf_figure`` payloads, and optional per-image
+    overrides (just-applied PATCH fields) are merged by ``image_id``. The
+    stored ``figures_metadata_fingerprint`` extra key is not part of the input.
+    """
+    by_id: dict[str, dict[str, Any]] = {}
+    for image in meta.images:
+        subset = _figure_metadata_subset(image.to_dict())
+        image_id = str(subset.get("image_id") or image.image_id)
+        if not image_id:
+            continue
+        subset["image_id"] = image_id
+        by_id[image_id] = subset
+    for payload in figure_payloads or ():
+        subset = _figure_metadata_subset(payload)
+        image_id = str(subset.get("image_id") or "")
+        if not image_id:
+            continue
+        current = dict(by_id.get(image_id) or {"image_id": image_id})
+        current.update(subset)
+        by_id[image_id] = current
+    for image_id, fields in (field_overrides or {}).items():
+        key = str(image_id).strip()
+        if not key:
+            continue
+        current = dict(by_id.get(key) or {"image_id": key})
+        current.update(
+            {name: value for name, value in fields.items() if name != "image_id"}
+        )
+        by_id[key] = current
+    items = [by_id[key] for key in sorted(by_id)]
+    return canonical_json_digest(items)
+
+
 @dataclass
 class _PatchCtx:
     """In-lock context for one bulk figure metadata request."""
@@ -405,18 +458,47 @@ def _load_patch_ctx(
     )
 
 
+def _persist_figures_metadata_fingerprint(
+    ctx: _PatchCtx,
+    items: Sequence[Mapping[str, Any]],
+    results: Sequence[Mapping[str, Any]],
+) -> None:
+    """Write ``figures_metadata_fingerprint`` onto ``meta.json`` after a live patch."""
+    overrides: dict[str, Mapping[str, Any]] = {}
+    for item, result in zip(items, results, strict=True):
+        if result.get("status") != "updated":
+            continue
+        image_id = str(result.get("image_id") or item.get("image_id") or "").strip()
+        fields = item.get("fields")
+        if image_id and isinstance(fields, Mapping):
+            overrides[image_id] = fields
+    extra = dict(ctx.meta.extra)
+    extra[FIGURES_METADATA_FINGERPRINT_KEY] = compute_figures_metadata_fingerprint(
+        ctx.meta,
+        figure_payloads=[
+            payload
+            for page_figures in ctx.page_figures.values()
+            for payload in page_figures
+        ],
+        field_overrides=overrides,
+    )
+    ctx.meta.extra = extra
+    ctx.storage.write_meta(ctx.meta)
+
+
 def _run_figure_metadata_patch(
     ctx: _PatchCtx, items: Sequence[Mapping[str, Any]]
 ) -> dict[str, Any]:
     """Apply validated figure patches against an already-loaded context."""
     results = [_apply_one_figure(ctx, item) for item in items]
     catalog_dirty = any(item.get("catalog_updated") for item in results)
-    if catalog_dirty and not ctx.dry_run:
-        ctx.storage.write_meta(ctx.meta)
-
     updated = sum(1 for item in results if item["status"] == "updated")
     unchanged = sum(1 for item in results if item["status"] == "unchanged")
     not_found = sum(1 for item in results if item["status"] == "not_found")
+    if not ctx.dry_run and updated > 0:
+        _persist_figures_metadata_fingerprint(ctx, items, results)
+    elif catalog_dirty and not ctx.dry_run:
+        ctx.storage.write_meta(ctx.meta)
     logger.info(
         "Patched figure metadata doc_id=%s updated=%s unchanged=%s "
         "not_found=%s dry_run=%s",
