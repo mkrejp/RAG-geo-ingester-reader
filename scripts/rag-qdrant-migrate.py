@@ -4,6 +4,9 @@
 Default is dry-run. Pass ``--apply`` to write. Vectors are copied 1:1 (no
 re-embed). Dummy local-mode ``ones(512)`` image vectors are omitted.
 
+The embedded source is streamed from ``collection/*/storage.sqlite`` (the
+``points`` table). This never opens ``QdrantClient(path=...)``.
+
 Example::
 
     RAG_SKIP_DEFAULT_APP=1 python scripts/rag-qdrant-migrate.py \\
@@ -11,8 +14,7 @@ Example::
 
     RAG_SKIP_DEFAULT_APP=1 python scripts/rag-qdrant-migrate.py \\
         --source /data/qdrant-migrate/src --target http://127.0.0.1:6333 \\
-        --apply --verify --compare-queries \\
-        --queries /data/qdrant-server/warmup_vectors.npy
+        --apply --verify --compare-queries
 """
 
 from __future__ import annotations
@@ -55,12 +57,15 @@ def main() -> int:
         "--compare-queries",
         action="store_true",
         dest="compare_queries",
-        help="Compare top-10 embedded exact vs server HNSW for stored queries",
+        help=(
+            "Compare streamed source exact top-10 vs server HNSW. "
+            "Queries default to N stored text_vector samples (no Novita)"
+        ),
     )
     parser.add_argument(
         "--queries",
         default="",
-        help="warmup_vectors.npy (required with --compare-queries)",
+        help="optional warmup_vectors.npy; omitted = sample stored text_vector",
     )
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--sample-ids", type=int, default=500)
@@ -81,13 +86,14 @@ def main() -> int:
         )
     if args.compare_queries:
         queries = Path(args.queries) if args.queries else None
-        if queries is None or not queries.is_file():
-            raise SystemExit("--compare-queries requires --queries path to an npy file")
+        if queries is not None and not queries.is_file():
+            raise SystemExit(f"--queries file not found: {queries}")
         result["compare"] = compare_queries(
             source,
             args.target,
             queries_path=queries,
             hnsw_ef=resolve_qdrant_hnsw_ef(),
+            batch_size=int(args.batch_size),
         )
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     return 0
