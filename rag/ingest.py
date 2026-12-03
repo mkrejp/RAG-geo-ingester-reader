@@ -661,17 +661,13 @@ def ingest_bytes(
     collection_name: str,
     filename: str,
     data: bytes,
-    embed_fn: EmbedFn | None = None,
-    skip_duplicate: bool = True,
-    source_url: str | None = None,
-    reprocess_figures: bool = False,
-    metadata: Mapping[str, Any] | None = None,
+    **ingest_kwargs: Any,
 ) -> dict[str, Any]:
-    """Persist, process, and index a document from raw bytes.
+    """Write ``data`` to a temp file, then run ``ingest_path``.
 
-    Bytes are written to a temporary file and ingested via ``ingest_path`` so
-    PDF parsers open a path. HTTP uploads should stream to disk and call
-    ``ingest_path`` directly.
+    HTTP uploads should stream to disk and call ``ingest_path`` instead.
+    Extra keywords (``embed_fn``, ``skip_duplicate``, ``source_url``,
+    ``reprocess_figures``, ``metadata``) are forwarded unchanged.
     """
     suffix = Path(filename).suffix or ".bin"
     handle = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
@@ -685,11 +681,7 @@ def ingest_bytes(
             collection_name=collection_name,
             filename=filename,
             path=tmp_path,
-            embed_fn=embed_fn,
-            skip_duplicate=skip_duplicate,
-            source_url=source_url,
-            reprocess_figures=reprocess_figures,
-            metadata=metadata,
+            **ingest_kwargs,
         )
     finally:
         tmp_path.unlink(missing_ok=True)

@@ -22,7 +22,7 @@ Each subprocess:
   `maxtasksperchild=1` semantics)
 - Sets `OMP_THREAD_LIMIT=1` for Tesseract/OpenMP
 - Forces `RAG_INGEST_WORKER=inline` in the child so it cannot recurse
-- Exits after the document so the OS reclaims PyMuPDF / pypdf / Pillow / Tesseract RSS
+- Exits after the document so the OS reclaims PyMuPDF, Pillow, Tesseract, and `pypdf` RSS
 
 ## Memory cap (`RAG_INGEST_WORKER_MAX_MB`)
 

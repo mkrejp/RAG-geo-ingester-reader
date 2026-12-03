@@ -316,7 +316,8 @@ def detect_caption(
             continue
         if not CAPTION_RE.search(text):
             continue
-        if best is None or gap < best[0]:
+        best_gap = None if best is None else best[0]
+        if best_gap is None or gap < best_gap:
             match = CAPTION_RE.search(text)
             label = match.group(0) if match else None
             number = match.group(2) if match else None
@@ -667,15 +668,18 @@ def iterate_figure_records(
                         accept_min_confidence=resolve_figure_ocr_accept_confidence(),
                     )
 
-            summary, summary_sentences, summary_method, summary_model = (
-                build_figure_summary(
-                    caption=caption,
-                    related_text_refs=related_refs,
-                    span_texts=span_texts or ([caption] if caption else [""]),
-                    ocr_text=ocr_text or None,
-                    image_sha256=image_sha256,
-                    llm_budget=llm_budget,
-                )
+            (
+                summary,
+                summary_sentences,
+                summary_method,
+                summary_model,
+            ) = build_figure_summary(
+                caption=caption,
+                related_text_refs=related_refs,
+                span_texts=span_texts or ([caption] if caption else [""]),
+                ocr_text=ocr_text or None,
+                image_sha256=image_sha256,
+                llm_budget=llm_budget,
             )
 
             checks, confidence, status, verified = compute_verification(
