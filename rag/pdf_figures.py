@@ -26,6 +26,7 @@ from rag.figure_summary import FigureLlmBudget, build_figure_summary
 from rag.logging_setup import get_logger
 from rag.ocr import ocr_pil_image
 from rag.payloads import build_figure_payload
+from rag.pdf_io import PdfSource, open_pymupdf
 
 logger = get_logger("rag.pdf_figures")
 
@@ -137,25 +138,23 @@ class BuiltFigure:
 
 
 def collect_raw_placements(
-    pdf_bytes: bytes,
+    pdf: PdfSource,
     *,
     min_area_ratio: float | None = None,
 ) -> list[RawPlacement]:
     """Scan all pages for image placements via PyMuPDF ``get_image_info``.
 
     When ``min_area_ratio`` is ``None``, every visible placement is returned so
-    tile merging can run before the figure size threshold is applied.
+    tile merging can run before the figure size threshold is applied. Prefer a
+    filesystem path so the PDF is not copied into RAM.
     """
-    try:
-        import pymupdf as fitz
-    except ImportError as exc:  # pragma: no cover
-        raise RuntimeError(
-            "PyMuPDF (pymupdf) is required for figure extraction"
-        ) from exc
-
-    apply_min = min_area_ratio is not None
-    min_ratio = float(min_area_ratio) if apply_min else resolve_figure_min_area_ratio()
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if min_area_ratio is None:
+        apply_min = False
+        min_ratio = resolve_figure_min_area_ratio()
+    else:
+        apply_min = True
+        min_ratio = float(min_area_ratio)
+    doc = open_pymupdf(pdf)
     placements: list[RawPlacement] = []
     try:
         for page_index in range(doc.page_count):
@@ -211,7 +210,6 @@ def merge_placements(
     merged: list[FigurePlacement] = []
     per_page_counter: dict[int, int] = defaultdict(int)
     for page_index, items in sorted(by_page.items()):
-        gap = 0.01  # fraction of page — applied per caller with page size later
         used = [False] * len(items)
         for i, first in enumerate(items):
             if used[i]:
@@ -291,7 +289,11 @@ def detect_caption(
     """Return caption text, label, number, and caption_source."""
     max_gap = resolve_figure_caption_max_gap() * page_height
     fx0, fy0, fx1, fy1 = figure_bbox
-    best: tuple[float, str, str, str, str] | None = None
+    best_gap: float | None = None
+    best_caption = ""
+    best_label = ""
+    best_number = ""
+    best_source = "none"
     for line in lines:
         text = str(line.get("text") or "")
         bbox = line.get("bbox")
@@ -318,15 +320,19 @@ def detect_caption(
             continue
         if not CAPTION_RE.search(text):
             continue
-        if best is None or gap < best[0]:
-            match = CAPTION_RE.search(text)
-            label = match.group(0) if match else None
-            number = match.group(2) if match else None
-            best = (gap, text, label or "", number or "", source)
-    if best is None:
+        if best_gap is not None and gap >= best_gap:
+            continue
+        match = CAPTION_RE.search(text)
+        label = match.group(0) if match else None
+        number = match.group(2) if match else None
+        best_gap = gap
+        best_caption = text
+        best_label = label or ""
+        best_number = number or ""
+        best_source = source
+    if best_gap is None:
         return None, None, None, "none"
-    _gap, caption, label, number, source = best
-    return caption, label or None, number or None, source
+    return best_caption, best_label or None, best_number or None, best_source
 
 
 def _page_texts_from_chunks(chunks: Sequence[Mapping[str, Any]]) -> dict[int, str]:
@@ -580,7 +586,7 @@ def compute_verification(
 
 
 def iterate_figure_records(
-    pdf_bytes: bytes,
+    pdf: PdfSource,
     *,
     doc_id: str,
     parent_document: str,
@@ -599,11 +605,11 @@ def iterate_figure_records(
         logger.warning("Figure pipeline skipped: missing pymupdf/PIL")
         return
 
-    raw = collect_raw_placements(pdf_bytes, min_area_ratio=None)
+    raw = collect_raw_placements(pdf, min_area_ratio=None)
     if not raw:
         return
 
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = open_pymupdf(pdf)
     try:
         page_count = doc.page_count
         placements = merge_placements(raw, page_count=page_count)
@@ -669,15 +675,18 @@ def iterate_figure_records(
                         accept_min_confidence=resolve_figure_ocr_accept_confidence(),
                     )
 
-            summary, summary_sentences, summary_method, summary_model = (
-                build_figure_summary(
-                    caption=caption,
-                    related_text_refs=related_refs,
-                    span_texts=span_texts or ([caption] if caption else [""]),
-                    ocr_text=ocr_text or None,
-                    image_sha256=image_sha256,
-                    llm_budget=llm_budget,
-                )
+            (
+                summary,
+                summary_sentences,
+                summary_method,
+                summary_model,
+            ) = build_figure_summary(
+                caption=caption,
+                related_text_refs=related_refs,
+                span_texts=span_texts or ([caption] if caption else [""]),
+                ocr_text=ocr_text or None,
+                image_sha256=image_sha256,
+                llm_budget=llm_budget,
             )
 
             checks, confidence, status, verified = compute_verification(

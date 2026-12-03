@@ -222,6 +222,72 @@ def resolve_upload_ttl_seconds() -> int:
     return _positive_int_env("RAG_UPLOAD_TTL_SECONDS", DEFAULT_UPLOAD_TTL_SECONDS)
 
 
+DEFAULT_UPLOAD_STAGING_TTL_SEC = 3600
+DEFAULT_EMBED_BATCH = 32
+DEFAULT_INGEST_WORKER_MAX_MB = 1536
+INGEST_WORKER_INLINE = "inline"
+INGEST_WORKER_SUBPROCESS = "subprocess"
+
+
+def _non_negative_int_env(name: str, default: int) -> int:
+    """Parse a non-negative integer environment variable (``0`` is allowed)."""
+    raw = os.getenv(name, "")
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
+def resolve_upload_staging_ttl_sec() -> int:
+    """Startup sweep age for leftover upload staging (``RAG_UPLOAD_STAGING_TTL_SEC``).
+
+    Defaults to 3600 seconds. ``0`` disables the age-based sweep (expired
+    sessions from ``RAG_UPLOAD_TTL_SECONDS`` are still removed).
+    """
+    return _non_negative_int_env(
+        "RAG_UPLOAD_STAGING_TTL_SEC", DEFAULT_UPLOAD_STAGING_TTL_SEC
+    )
+
+
+def resolve_embed_batch() -> int:
+    """Batch size for ingest embedding calls (``RAG_EMBED_BATCH``, default 32)."""
+    return _positive_int_env("RAG_EMBED_BATCH", DEFAULT_EMBED_BATCH)
+
+
+def resolve_ingest_worker_max_mb() -> int:
+    """Worker RSS/RssAnon cap in MiB (``RAG_INGEST_WORKER_MAX_MB``).
+
+    Default 1536. ``0`` disables the watchdog (do not use ``RLIMIT_AS``).
+    """
+    return _non_negative_int_env(
+        "RAG_INGEST_WORKER_MAX_MB", DEFAULT_INGEST_WORKER_MAX_MB
+    )
+
+
+def resolve_ingest_worker_timeout_sec() -> float:
+    """Worker wall-clock timeout in seconds. ``0`` disables the timeout."""
+    raw = os.getenv("RAG_INGEST_WORKER_TIMEOUT_SEC", "").strip()
+    if not raw:
+        return 0.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.0
+    return value if value > 0 else 0.0
+
+
+def resolve_upload_complete_async() -> bool:
+    """Default async complete when the request does not opt in or out.
+
+    ``RAG_UPLOAD_COMPLETE_ASYNC=1`` makes ``POST /upload/{id}/complete``
+    return 202 unless the caller forces a blocking response.
+    """
+    return _bool_env_default_false("RAG_UPLOAD_COMPLETE_ASYNC")
+
+
 DEFAULT_TRAILS_API_TIMEOUT_SECONDS = 20
 TRAILS_LINKS_BATCH_MAX = 500
 TRAILS_OBJECTS_BATCH_MAX = 100

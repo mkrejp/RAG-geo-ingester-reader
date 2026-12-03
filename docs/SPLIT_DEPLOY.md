@@ -204,6 +204,11 @@ There is **no** `QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD_KB` in 1.20; coll
 | `RAG_STARTUP_BACKFILL` | `0` | Payload backfill at start. Always off in server mode; use `scripts/rag-qdrant-backfill.py` (dry-run by default) |
 | `RAG_QDRANT_UPSERT_BATCH` | `128` | Upsert batch size with `wait=True` on write paths |
 | `RAG_INGEST_CONCURRENCY` | `1` | Global ingest slots; `/health` `ingest_busy`. `RAG_INGEST_WAIT_SEC` default 30s then HTTP 429 + `Retry-After`; `0` fails immediately |
+| `RAG_INGEST_WORKER` | `inline` embedded / `subprocess` server | Per-document subprocess so PDF RAM is reclaimed. See [ingest worker](./ingest-worker.md) |
+| `RAG_INGEST_WORKER_MAX_MB` | `1536` | Worker RssAnon watchdog; `0` off. Never `RLIMIT_AS` |
+| `RAG_EMBED_BATCH` | `32` | Ingest embedding batch size |
+| `RAG_UPLOAD_COMPLETE_ASYNC` | `0` | `1` makes chunked complete return 202 by default |
+| `RAG_UPLOAD_STAGING_TTL_SEC` | `3600` | Startup sweep of leftover `{RAG_DATA_ROOT}/uploads/` sessions |
 | `RAG_SCAN_BATCH` / `RAG_SCAN_MAX_POINTS` | `64` / unlimited embedded, `100000` server | Scroll batch; `0`/`off` = unlimited. Cap hits warn and `/health` `scan_capped` |
 | `RAG_QDRANT_PREFETCH` / `RAG_QDRANT_PREFETCH_MAX_MB` | on in server / `512` | Page-cache prefetch cap |
 | `RAG_QDRANT_WARMUP` / `RAG_QDRANT_WARMUP_N` | on in server / `30` | Stored-vector warmup; `/health` `warm` |

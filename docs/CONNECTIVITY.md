@@ -455,7 +455,7 @@ Query path when `EMBEDDING_PROVIDER_QUERY=fastembed`: `get_query_embedding` → 
 Error mapping:
 
 - Missing key or unexpected dimension: `ValueError`. HTTP `_ingest_upload` maps **any** `ValueError` to **HTTP 400**.
-- Other embedding failures (`requests.HTTPError`, JSON/KeyError): HTTP **500** `"Ingest failed: ..."`.
+- Other embedding failures (`requests.HTTPError`, JSON/KeyError): HTTP **500** `"Ingest failed: ..."`. Catalog `status=failed`; partial Qdrant points are deleted by `doc_id`.
 - HTTP ingest slot full: **429** with `Retry-After` and JSON `detail.error=ingest_busy` (`RAG_INGEST_WAIT_SEC` default 30s).
 - MCP `search_domain_knowledge` / `search_images`: any exception → tool result string.
 - MCP `ingest_text` when the ingest slot is full: structured JSON `{error: ingest_busy, retry_after}`; other ingest exceptions stay `"Error ingesting text: ..."`.
@@ -489,8 +489,7 @@ The Google-gated Accounts console tab reads `/api/admin/accounts` and `/api/admi
 
 There are still **no budgets**, spend caps, or dollar conversion.
 
-- Each Novita ingest text is a separate embeddings request (`input` is a string, not a list).
-- A large PDF means **N sequential HTTPS calls** when ingest is Novita (no parallelism in `ingest_bytes`). FastEmbed ingest batches those strings locally.
+- Novita ingest sends up to `RAG_EMBED_BATCH` (default 32) strings per request (`input` array). FastEmbed ingest batches those strings locally.
 - Duplicate files with the same SHA-256 skip embedding (exact-byte duplicates only).
 - `/documents/{id}/text`, `PATCH /documents/{id}`, `PATCH /documents/{id}/metadata`,
   `list_documents`, `get_document_chunks`, `update_document`, and `update_document_metadata` do
@@ -504,7 +503,7 @@ There are still **no budgets**, spend caps, or dollar conversion.
 
 - Production embeddings and rerank are prepaid Novita (`baai/bge-m3`, `baai/bge-reranker-v2-m3`). Optional chat is `chat_helper` Gateway phrasing and `FIGURE_SUMMARY_LLM` (default `off`). Trails street and visitor text are extracted in Trails from document Markdown. NVIDIA NIM and OpenRouter BYOK are development credentials ([AI agents](./AI_AGENTS.md)).
 - Novita base URL and model are not environment-configurable.
-- No retries, 429 handling, or batched Novita embeddings.
+- No retries or 429 handling on Novita HTTP. Ingest embeddings are batched (`RAG_EMBED_BATCH`).
 - Unauthenticated callers cannot drive Novita spend via `/upload` or MCP (those require a token or Google session) but **can** read catalog/fulltext and write `/upload-media`. `/ingest-json` requires `RAG_API_TOKEN` and still triggers ingest embedding spend once authorized.
 - Novita timeout is 60s per request with no overall ingest deadline.
 - No per-MCP-client identity (stateless HTTP); accounting is process-wide totals only.

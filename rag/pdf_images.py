@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
+from rag.pdf_io import PdfSource, open_pymupdf
+
 
 def _sha256(data: bytes) -> str:
     """Return hex SHA-256 of ``data``."""
@@ -48,23 +50,18 @@ def _mime_for_extension(ext: str) -> str:
 
 
 def extract_pdf_images(
-    pdf_bytes: bytes,
+    pdf: PdfSource,
     *,
     skip_page_xrefs: set[tuple[int, int]] | None = None,
 ) -> list[ExtractedPdfImage]:
-    """Return embedded images from ``pdf_bytes``, skipping tiny duplicates.
+    """Return embedded images from a PDF path or bytes, skipping tiny duplicates.
 
     When ``skip_page_xrefs`` is set, placements ``(page_index, xref)`` indexed
-    as ``pdf_figure`` are omitted from ``pdf_image`` extraction.
+    as ``pdf_figure`` are omitted from ``pdf_image`` extraction. Prefer a
+    filesystem path so PyMuPDF can open the file without a RAM copy of the
+    whole PDF.
     """
-    try:
-        import pymupdf as fitz
-    except ImportError as exc:  # pragma: no cover - dependency guard
-        raise RuntimeError(
-            "PyMuPDF (pymupdf) is required for PDF image extraction"
-        ) from exc
-
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = open_pymupdf(pdf)
     seen_sha: set[str] = set()
     extracted: list[ExtractedPdfImage] = []
     try:

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import shutil
+import threading
 import uuid
+from pathlib import Path
 from typing import Any, NoReturn
 
 from fastapi import (
@@ -13,12 +16,14 @@ from fastapi import (
     Form,
     Header,
     HTTPException,
+    Query,
     Request,
     UploadFile,
 )
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from qdrant_client import QdrantClient
+from starlette.concurrency import run_in_threadpool
 
 from rag.accounting import accounting_source, get_global_store
 from rag.app_mode import app_mode_status
@@ -31,7 +36,12 @@ from rag.chunked_upload import (
     UploadExpiredError,
     UploadNotFoundError,
 )
-from rag.config import COLLECTION_NAME, upload_media_deprecated
+from rag.config import (
+    COLLECTION_NAME,
+    resolve_upload_complete_async,
+    resolve_upload_max_bytes,
+    upload_media_deprecated,
+)
 from rag.document_delete import (
     DocumentLinkedError,
     DocumentNotFoundError,
@@ -63,8 +73,10 @@ from rag.image_visibility import (
     patch_images_visibility_batch,
     resolve_image_provenance,
 )
-from rag.ingest import ingest_bytes, meta_to_public
+from rag.ingest import ingest_bytes, ingest_path, meta_to_public
+from rag.ingest_jobs import IngestJobStore, public_job_view
 from rag.ingest_lock import IngestBusyError, ingest_busy, ingest_busy_body
+from rag.ingest_worker import IngestWorkerError
 from rag.logging_setup import get_logger
 from rag.nim import nvidia_nim_status
 from rag.node_info import node_info_payload
@@ -318,6 +330,11 @@ def _chunked_uploads(request: Request) -> ChunkedUploadStore:
     return request.app.state.chunked_uploads
 
 
+def _ingest_jobs(request: Request) -> IngestJobStore:
+    """Return the request-scoped async ingest job registry."""
+    return request.app.state.ingest_jobs
+
+
 def _chunked_upload_http_error(exc: Exception) -> HTTPException:
     """Map chunked-upload domain errors to HTTP responses."""
     if isinstance(exc, UploadNotFoundError):
@@ -442,6 +459,59 @@ def _maybe_attach_sync_push(
     return out
 
 
+STREAM_CHUNK_BYTES = 1024 * 1024
+
+
+def _ingest_http(
+    request: Request,
+    filename: str,
+    *,
+    data: bytes | None = None,
+    path: Path | None = None,
+    source_url: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Shared ingest path for HTTP uploads (bytes or on-disk path)."""
+    try:
+        with accounting_source("ingest_http"):
+            if path is not None:
+                result = ingest_path(
+                    storage=_storage(request),
+                    qdrant=_qdrant(request),
+                    collection_name=COLLECTION_NAME,
+                    filename=filename,
+                    path=path,
+                    source_url=source_url,
+                    metadata=metadata,
+                )
+            else:
+                if data is None:
+                    raise ValueError("ingest requires data or path")
+                result = ingest_bytes(
+                    storage=_storage(request),
+                    qdrant=_qdrant(request),
+                    collection_name=COLLECTION_NAME,
+                    filename=filename,
+                    data=data,
+                    source_url=source_url,
+                    metadata=metadata,
+                )
+    except IngestBusyError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=ingest_busy_body(exc),
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
+    except IngestWorkerError as exc:
+        raise HTTPException(status_code=500, detail=f"Ingest failed: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - surface ingest failures to clients
+        raise HTTPException(status_code=500, detail=f"Ingest failed: {exc}") from exc
+
+    return _maybe_attach_sync_push(request, result)
+
+
 def _ingest_upload(
     request: Request,
     filename: str,
@@ -450,30 +520,149 @@ def _ingest_upload(
     source_url: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Shared ingest path for HTTP uploads."""
-    try:
-        with accounting_source("ingest_http"):
-            result = ingest_bytes(
-                storage=_storage(request),
-                qdrant=_qdrant(request),
-                collection_name=COLLECTION_NAME,
-                filename=filename,
-                data=data,
-                source_url=source_url,
-                metadata=metadata,
-            )
-    except IngestBusyError as exc:
-        raise HTTPException(
-            status_code=429,
-            detail=ingest_busy_body(exc),
-            headers={"Retry-After": str(exc.retry_after)},
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001 - surface ingest failures to clients
-        raise HTTPException(status_code=500, detail=f"Ingest failed: {exc}") from exc
+    """Shared ingest path for HTTP uploads that already hold bytes."""
+    return _ingest_http(
+        request, filename, data=data, source_url=source_url, metadata=metadata
+    )
 
-    return _maybe_attach_sync_push(request, result)
+
+async def _stream_upload_to_path(
+    file: UploadFile,
+    dest: Path,
+    *,
+    max_bytes: int,
+) -> int:
+    """Write an UploadFile to disk in 1 MiB chunks; enforce ``max_bytes``."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    written = 0
+    too_large = False
+    with dest.open("wb") as handle:
+        while True:
+            chunk = await file.read(STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > max_bytes:
+                too_large = True
+                break
+            handle.write(chunk)
+    if too_large:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=413,
+            detail=f"Upload exceeds maximum allowed ({max_bytes} bytes)",
+        )
+    return written
+
+
+def _want_async_complete(
+    request: Request,
+    async_query: bool | None,
+) -> bool:
+    """Return whether complete should return 202 and run ingest in the background."""
+    if async_query is True:
+        return True
+    if async_query is False:
+        return False
+    prefer = (request.headers.get("prefer") or "").lower()
+    if "respond-async" in prefer:
+        return True
+    return resolve_upload_complete_async()
+
+
+def _direct_staging_dir(request: Request) -> Path:
+    """Return a unique staging directory for a streamed multipart upload."""
+    store = _chunked_uploads(request)
+    store.ensure_layout()
+    dest_dir = store.uploads_dir / str(uuid.uuid4())
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    return dest_dir
+
+
+async def _stream_multipart_ingest(
+    request: Request,
+    file: UploadFile,
+    filename: str,
+    *,
+    metadata_raw: str | None,
+    route: str,
+) -> dict[str, Any]:
+    """Stream a multipart upload to disk, then ingest off the event loop."""
+    staging_dir = _direct_staging_dir(request)
+    dest = staging_dir / (Path(filename).name or "document.bin")
+    size = 0
+    try:
+        size = await _stream_upload_to_path(
+            file, dest, max_bytes=resolve_upload_max_bytes()
+        )
+        result = await run_in_threadpool(
+            _ingest_http,
+            request,
+            filename,
+            path=dest,
+            metadata=_parse_metadata_form(metadata_raw),
+        )
+        _record_http(route=route, ok=True, bytes_in=size)
+        return result
+    except HTTPException as exc:
+        _record_http(route=route, ok=False, bytes_in=size, error=str(exc.detail))
+        raise
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+
+
+def _start_async_complete(
+    request: Request,
+    *,
+    upload_id: str,
+    assembled_path: Path,
+    filename: str,
+    bytes_in: int,
+) -> JSONResponse:
+    """Return 202 and run ingest on a background thread."""
+    jobs = _ingest_jobs(request)
+    record = jobs.create(upload_id=upload_id, filename=filename)
+    job_id = str(record["job_id"])
+    status_url = str(record["status_url"])
+    store = _chunked_uploads(request)
+
+    def _run() -> None:
+        try:
+            result = _ingest_http(request, filename, path=assembled_path)
+            jobs.complete(job_id, result)
+            _record_http(route="upload_complete", ok=True, bytes_in=bytes_in)
+        except HTTPException as exc:
+            jobs.fail(job_id, str(exc.detail))
+            _record_http(
+                route="upload_complete",
+                ok=False,
+                bytes_in=bytes_in,
+                error=str(exc.detail),
+            )
+        except Exception as exc:  # noqa: BLE001 - job must not die silently
+            jobs.fail(job_id, str(exc))
+            _record_http(
+                route="upload_complete",
+                ok=False,
+                bytes_in=bytes_in,
+                error=str(exc),
+            )
+        finally:
+            store.delete_session(upload_id)
+
+    threading.Thread(target=_run, name=f"ingest-job-{job_id[:8]}", daemon=True).start()
+    _record_http(route="upload_complete", ok=True, bytes_in=bytes_in)
+    return JSONResponse(
+        status_code=202,
+        content={
+            "job_id": job_id,
+            "doc_id": "",
+            "status": "processing",
+            "status_url": status_url,
+            "upload_id": upload_id,
+            "filename": filename,
+        },
+    )
 
 
 @router.get("/node-info")
@@ -577,18 +766,13 @@ async def upload_document(
             status_code=400,
             detail="Only PDF, TXT, Markdown, JSON, and GeoJSON files are supported.",
         )
-    data = await file.read()
-    try:
-        result = _ingest_upload(
-            request, filename, data, metadata=_parse_metadata_form(metadata)
-        )
-        _record_http(route="upload", ok=True, bytes_in=len(data))
-        return result
-    except HTTPException as exc:
-        _record_http(
-            route="upload", ok=False, bytes_in=len(data), error=str(exc.detail)
-        )
-        raise
+    return await _stream_multipart_ingest(
+        request,
+        file,
+        filename,
+        metadata_raw=metadata,
+        route="upload",
+    )
 
 
 @router.post(
@@ -680,9 +864,19 @@ def upload_status(upload_id: str, request: Request) -> UploadStatusResponse:
 @router.post(
     "/upload/{upload_id}/complete",
     dependencies=[Depends(require_embed_access)],
+    response_model=None,
 )
-def upload_complete(upload_id: str, request: Request) -> dict[str, Any]:
-    """Verify chunks, assemble on disk, ingest, and remove staging."""
+async def upload_complete(
+    upload_id: str,
+    request: Request,
+    async_: bool | None = Query(default=None, alias="async"),
+) -> dict[str, Any] | JSONResponse:
+    """Verify chunks, assemble on disk, ingest, and remove staging.
+
+    ``?async=1`` or ``Prefer: respond-async`` (or ``RAG_UPLOAD_COMPLETE_ASYNC=1``)
+    returns HTTP 202 and a pollable job instead of blocking until ingest
+    finishes.
+    """
     store = _chunked_uploads(request)
     try:
         assembled_path, meta = store.assemble_to_file(upload_id)
@@ -693,20 +887,47 @@ def upload_complete(upload_id: str, request: Request) -> dict[str, Any]:
         _record_http(route="upload_complete", ok=False, error=str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    data = assembled_path.read_bytes()
+    size = assembled_path.stat().st_size if assembled_path.is_file() else 0
+    if _want_async_complete(request, async_):
+        return _start_async_complete(
+            request,
+            upload_id=upload_id,
+            assembled_path=assembled_path,
+            filename=meta.filename,
+            bytes_in=size,
+        )
     try:
-        result = _ingest_upload(request, meta.filename, data)
+        result = await run_in_threadpool(
+            _ingest_http,
+            request,
+            meta.filename,
+            path=assembled_path,
+        )
         store.delete_session(upload_id)
-        _record_http(route="upload_complete", ok=True, bytes_in=len(data))
+        _record_http(route="upload_complete", ok=True, bytes_in=size)
         return result
     except HTTPException as exc:
+        store.delete_session(upload_id)
         _record_http(
             route="upload_complete",
             ok=False,
-            bytes_in=len(data),
+            bytes_in=size,
             error=str(exc.detail),
         )
         raise
+
+
+@router.get(
+    "/upload/jobs/{job_id}",
+    dependencies=[Depends(require_embed_access)],
+)
+def upload_job_status(job_id: str, request: Request) -> dict[str, Any]:
+    """Poll an async ``/upload/{id}/complete`` job until ready or failed."""
+    record = _ingest_jobs(request).get(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Upload job not found")
+    _record_http(route="upload_job_status", ok=True)
+    return public_job_view(record)
 
 
 @router.delete(
@@ -739,18 +960,13 @@ async def upload_pdf(
             status_code=400,
             detail="Only PDF files are supported via this endpoint.",
         )
-    data = await file.read()
-    try:
-        result = _ingest_upload(
-            request, filename, data, metadata=_parse_metadata_form(metadata)
-        )
-        _record_http(route="upload_pdf", ok=True, bytes_in=len(data))
-        return result
-    except HTTPException as exc:
-        _record_http(
-            route="upload_pdf", ok=False, bytes_in=len(data), error=str(exc.detail)
-        )
-        raise
+    return await _stream_multipart_ingest(
+        request,
+        file,
+        filename,
+        metadata_raw=metadata,
+        route="upload_pdf",
+    )
 
 
 @router.post("/ingest-json")

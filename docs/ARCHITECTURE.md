@@ -229,7 +229,8 @@ From `rag/routes.py`, `rag/app.py`, `rag/google_oauth.py`, and `rag/admin_routes
 | `POST` | `/upload/init` | same as `/upload` | Start chunked session; returns `upload_id`, `chunk_size`, `chunk_count`, `expires_at` |
 | `PUT` | `/upload/{upload_id}/chunks/{index}` | same | Store one raw chunk; idempotent for identical bytes; optional `X-Chunk-SHA256` |
 | `GET` | `/upload/{upload_id}` | same | Progress (`received_indexes`, `bytes_received`, `complete`) |
-| `POST` | `/upload/{upload_id}/complete` | same | Verify whole-file SHA-256, assemble, ingest, delete staging |
+| `POST` | `/upload/{upload_id}/complete` | same | Verify whole-file SHA-256, assemble, ingest from the on-disk path, delete staging. `?async=1` or `Prefer: respond-async` → **202** `{job_id, status, status_url}` |
+| `GET` | `/upload/jobs/{job_id}` | same | Poll async complete: `processing` / `ready` / `failed` |
 | `DELETE` | `/upload/{upload_id}` | same | Abort staging; `204` or `404` |
 | `POST` | `/upload-pdf` | same as `/upload` | PDF-only alias |
 | `POST` | `/upload-media` | Bearer MCP/RAG (410 by default) | Legacy store under `originals/{uuid}/`; **not** indexed; 50 MiB cap when enabled |
@@ -417,21 +418,21 @@ Reader search, Trails search, and GeoServer stay on Novita or Hugging Face ONNX 
 
 ### Ingestion
 
-Shared path: `rag.ingest.ingest_bytes` (HTTP `/upload`, `/upload-pdf`, chunked `/upload/{id}/complete`, `/ingest-json`, and MCP `ingest_text`).
+Shared path: `rag.ingest.ingest_path` (HTTP `/upload`, `/upload-pdf`, chunked `/upload/{id}/complete`) and `ingest_bytes` (MCP `ingest_text`, `/ingest-json`). See [ingest worker](./ingest-worker.md).
 
-1. Require a filename; reject unsupported types (`ValueError` → HTTP 400 on REST).
-2. SHA-256 the bytes. If `skip_duplicate` (default true) and the digest is already in the catalog, return `status: exists` with `reused: true` and **do not** re-embed.
-3. Allocate `doc_id = uuid4()`.
-4. `save_original`: write under `originals/{doc_id}/{Path(filename).name}` (basename only).
-5. `process_document`: extract + chunk (~1000 characters, page-aware for PDFs).
+1. Require a filename; reject unsupported types (`ValueError` → HTTP 400 on REST). Stream uploads to disk (512 MiB cap).
+2. SHA-256 the file (streaming). If `skip_duplicate` (default true) and a **ready** digest is already in the catalog, return `status: exists` with `reused: true` and **do not** re-embed. Failed ingests of the same bytes repair in place.
+3. Allocate `doc_id = uuid4()` (or reuse the failed row). Catalog `status=indexing` until every phase succeeds.
+4. `save_original_from_path`: copy under `originals/{doc_id}/{Path(filename).name}` (basename only).
+5. `process_document_path`: extract + chunk (~1000 characters, page-aware for PDFs opened from path).
 6. For PDFs: extract embedded images (skip smaller than 64×64 px or 4 KiB), OCR, write under `processed/{doc_id}/images/`.
 7. Write `processed/{doc_id}/fulltext.txt`, `chunks.json`, `meta.json`; upsert `index.json`.
-8. Embed chunk texts and OCR summaries with `get_ingest_embeddings` (Novita: one HTTP POST per string; FastEmbed: batched ONNX).
+8. Embed chunk texts and OCR summaries with `get_ingest_embeddings` (Novita/FastEmbed in `RAG_EMBED_BATCH=32` slices).
 9. Optional CLIP vision vectors when `IMAGE_EMBEDDING_ENABLED=true`.
 10. Upsert named-vector `PointStruct`s. Chunk point id: `uuid5(NAMESPACE_URL, f"{doc_id}:{chunk_index}")`. Image point id: `uuid5(NAMESPACE_URL, f"{doc_id}:img:{image_id}")`.
 11. Chunk payload: `source_type=pdf_chunk`, `text`/`content_summary`, `source`/`parent_document`, `doc_id`, `page_number`, `chunk_index`, `sha256`, optional `source_url`. Image payload: `source_type=pdf_image` plus `image_id`, `file_path`, `page_number`.
 
-Supported types (`rag/processing.py`): `.pdf`; `.txt`, `.md`, `.markdown`, `.text`; `.json`, `.geojson`. PDFs use `pypdf.PdfReader` over in-memory bytes. Text is decoded as utf-8, utf-8-sig, then latin-1, then utf-8 with replacement. JSON/GeoJSON is turned into per-feature text records via `rag.geojson` (attributes only; coordinate rings are omitted).
+Supported types (`rag/processing.py`): `.pdf`; `.txt`, `.md`, `.markdown`, `.text`; `.json`, `.geojson`. PDFs use `pypdf.PdfReader(path)` / `fitz.open(path)`. Text is decoded as utf-8, utf-8-sig, then latin-1, then utf-8 with replacement. JSON/GeoJSON is turned into per-feature text records via `rag.geojson` (attributes only; coordinate rings are omitted).
 
 Chunking: page segments are concatenated until over `DEFAULT_CHUNK_SIZE` (1000 characters); oversize segments are sliced at 1000 chars. No overlap, no token counting. Each chunk stores the page index of the segment currently being accumulated. Empty extractable text yields zero chunks and no upsert (HTTP still `status: Success`).
 
@@ -455,7 +456,7 @@ Chunking: page segments are concatenated until over `DEFAULT_CHUNK_SIZE` (1000 c
 
 `POST /upload-media` assigns a new `doc_id`, saves the original, and returns path + ID. It does not call `ingest_bytes` and does not add a catalog row.
 
-Chunked upload (`POST /upload/init` … `complete`) stages parts under `{RAG_DATA_ROOT}/uploads/{upload_id}/`, verifies the client-supplied whole-file SHA-256 on complete, then calls the same `ingest_bytes` path.
+Chunked upload (`POST /upload/init` … `complete`) stages parts under `{RAG_DATA_ROOT}/uploads/{upload_id}/`, verifies the client-supplied whole-file SHA-256 on complete, then calls `ingest_path` on the assembled file (deleted on success and failure). `?async=1` returns 202; poll `GET /upload/jobs/{job_id}`.
 
 ### Embeddings
 
@@ -542,7 +543,7 @@ Startup (`python main.py` or Docker `CMD`):
 1. Unless `RAG_SKIP_DEFAULT_APP=1`, `main.py` calls `create_app()`.
 2. `validate_embedding_configuration()` (ingest and query providers must both be `novita` or `fastembed` at 1024-dim).
 3. Resolve `RAG_DATA_ROOT` (default `/data/rag`; Dockerfile sets the same) and `ACCNT_DATA_ROOT`.
-4. `RagStorage.ensure_layout()` creates `originals/`, `processed/`, `qdrant/`, `versions/`, and empty `index.json`. `ChunkedUploadStore.ensure_layout()` creates `uploads/`.
+4. `RagStorage.ensure_layout()` creates `originals/`, `processed/`, `qdrant/`, `versions/`, and empty `index.json`. `ChunkedUploadStore.ensure_layout()` creates `uploads/` and sweeps staging older than `RAG_UPLOAD_STAGING_TTL_SEC`.
 5. Open Qdrant (`embedded` or `server`); create the named-vector collection if needed. Embedded may recreate on layout mismatch; server refuses `delete_collection`. Optional page-cache prefetch then stored-vector warmup; `/health` reports `warm`.
 6. Build FastMCP with DNS-rebinding Host allow-list, register tools, `mcp.streamable_http_app()`.
 7. FastAPI lifespan enters the MCP app’s lifespan; on exit it closes Qdrant.
@@ -750,7 +751,7 @@ Unauthenticated callers can still hit `/health` and `/node-info` (no document bo
 
 Current gaps (not a history of old bugs):
 
-1. **No timer/scheduler** despite the repository name. Upload TTL is enforced on session access and when a new upload is created, not by a background sweeper.
+1. **No timer/scheduler** despite the repository name. Upload TTL is enforced on session access, new-session create, ingest completion (success or failure), and a startup sweep of staging older than `RAG_UPLOAD_STAGING_TTL_SEC`.
 2. **No MCP resources or prompts.**
 3. **No REST search** — similarity search is MCP-only.
 4. **Generator calls are opt-in.** Production embeddings and rerank stay prepaid Novita.
@@ -761,15 +762,15 @@ Current gaps (not a history of old bugs):
    Prefer `MCP_READ_TOKEN` on reader `00002` for Trails and read-only HTTP clients; `MCP_API_TOKEN` (or `RAG_API_TOKEN`) for MCP and writes.
    Ingester `00001`: also `RAG_API_TOKEN` for `POST /ingest-json`.
    Live sync: `RAG_SYNC_TOKEN` on reader; same on ingester when push is enabled.
-   Multipart `POST /upload` still has no size quota in code.
+   Multipart `POST /upload` / `/upload-pdf` stream to disk and enforce `RAG_UPLOAD_MAX_BYTES` (default 512 MiB).
 6. **`/upload-media`** returns **410** by default; when `RAG_UPLOAD_MEDIA_DEPRECATED=0`, it requires a write bearer, does not index, and caps uploads at 50 MiB.
 7. **No HTTP reindex** of PDF bytes — `PUT /documents/{doc_id}/content` replaces indexed text only (no image/figure re-extract). To replace a PDF file entirely, delete then re-upload.
 8. **No lockfile**; most Docker deps unpinned. CI runs Super Linter, pytest (Python 3.11), and the Docker image build.
 9. **No Docker HEALTHCHECK** despite `curl` and `/health`.
-10. **Novita ingest (and Novita query) is one HTTP call per text string**, with no batch `input` array, retries, or 429 handling. FastEmbed ingest/query batches locally where applicable.
+10. **Novita ingest** batches up to `RAG_EMBED_BATCH` (default 32) strings per HTTP `input` array. Query embeddings are still one string per call. No retries or 429 handling. FastEmbed ingest/query batches locally.
 11. Recreating a Qdrant collection on schema mismatch **drops existing vectors** in **embedded** mode. Server mode raises `QdrantSchemaMismatchError` and never calls `delete_collection`.
 12. **Novita HTTP vs FastEmbed ONNX BGE-M3 vectors can drift** across ingest/query provider mixes.
 13. **CLIP + BGE-M3 together** can exceed 8GB RAM. Visual search stays off unless `IMAGE_EMBEDDING_ENABLED=true`.
 14. **`SESSION_SECRET` unset** yields an ephemeral cookie secret (sessions reset on restart).
 15. Process runs as **root** in the published image.
-16. **Chunked `POST /upload/{id}/complete`** reads the assembled file into memory before ingest, so peak RAM follows whole-file size even though chunks landed on disk.
+16. **Chunked `POST /upload/{id}/complete`** ingests the assembled path on disk (no `read_bytes()` of the whole PDF). Optional `?async=1` avoids the Railway edge-proxy timeout.

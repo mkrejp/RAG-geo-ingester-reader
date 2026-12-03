@@ -138,12 +138,24 @@ def test_upload_returns_429_when_ingest_busy(
             "/upload",
             files={"file": ("note.txt", b"blocked ingest", "text/plain")},
         )
+        pdf = client.post(
+            "/upload-pdf",
+            files={
+                "file": (
+                    "x.pdf",
+                    b"%PDF-1.0\ntrailer<</Size 0>>\n%%EOF\n",
+                    "application/pdf",
+                )
+            },
+        )
     assert response.status_code == 429
     assert response.headers.get("retry-after") == "30"
     detail = response.json()["detail"]
     assert detail["error"] == "ingest_busy"
     assert detail["retry_after"] == 30
     assert detail["status"] == "busy"
+    assert pdf.status_code == 429
+    assert pdf.headers.get("retry-after") == "30"
 
 
 def test_mcp_ingest_text_returns_structured_busy(

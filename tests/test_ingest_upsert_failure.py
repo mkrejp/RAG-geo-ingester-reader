@@ -10,6 +10,7 @@ from qdrant_client.models import FieldCondition, Filter, MatchValue
 from rag.ingest import INGEST_FAILED_STATUS, INGEST_READY_STATUS, ingest_bytes
 from rag.processing import process_document
 from rag.storage import RagStorage
+from tests.fixtures.pdf_figure_factory import build_figure_caption_pdf
 
 if TYPE_CHECKING:
     from _pytest.monkeypatch import MonkeyPatch
@@ -115,3 +116,43 @@ def test_ingest_batch_two_failure_cleans_points_and_is_retryable(
     )
     assert skipped["reused"] is True
     assert skipped["doc_id"] == doc_id
+
+
+def test_embedding_failure_before_upsert_drops_figure_points(
+    rag_storage: RagStorage,
+    qdrant_client: QdrantClient,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Novita/embed failure after figures must mark failed and drop orphans."""
+    pdf_bytes = build_figure_caption_pdf()
+
+    def _fake_figures(texts: list[str], **_kwargs: object) -> list[list[float]]:
+        """Deterministic vectors so figure upserts can land before the failure."""
+        from rag.embeddings import TEXT_EMBEDDING_DIM
+
+        return [[0.01] * TEXT_EMBEDDING_DIM for _ in texts]
+
+    def _boom(texts: list[str], **_kwargs: object) -> list[list[float]]:
+        """Simulate an ingest embedding backend outage."""
+        raise RuntimeError("novita embedding failed")
+
+    monkeypatch.setattr("rag.figure_index.get_ingest_embeddings", _fake_figures)
+    monkeypatch.setattr("rag.ingest.get_ingest_embeddings", _boom)
+
+    with pytest.raises(RuntimeError, match="novita embedding failed"):
+        ingest_bytes(
+            storage=rag_storage,
+            qdrant=qdrant_client,
+            collection_name=_COLLECTION,
+            filename="figures.pdf",
+            data=pdf_bytes,
+        )
+
+    catalog = rag_storage.list_documents()
+    assert len(catalog) == 1
+    doc_id = str(catalog[0]["doc_id"])
+    meta = rag_storage.read_meta(doc_id)
+    assert meta is not None
+    assert meta.status == INGEST_FAILED_STATUS
+    assert "novita embedding failed" in str(meta.extra.get("ingest_error"))
+    assert _count_doc_points(qdrant_client, doc_id) == 0

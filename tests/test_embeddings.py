@@ -19,6 +19,7 @@ from rag.embeddings import (
     embedding_url,
     get_embedding,
     get_embeddings,
+    get_ingest_embeddings,
     resolve_api_key,
     resolve_embedding_provider,
 )
@@ -95,13 +96,38 @@ def test_get_embedding_uses_novita_openai_compatible_api(
     assert result == vector
     post.assert_called_once_with(
         EMBEDDING_URL,
-        json={"input": "sample text", "model": EMBEDDING_MODEL},
+        json={"input": ["sample text"], "model": EMBEDDING_MODEL},
         headers={
             "Authorization": "Bearer test-key",
             "Content-Type": "application/json",
         },
         timeout=60,
     )
+
+
+def test_get_ingest_embeddings_batches_novita_input(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Ingest embeddings send ``RAG_EMBED_BATCH`` texts per Novita request."""
+    monkeypatch.setenv("RAG_EMBED_BATCH", "2")
+    vector = [0.1] * EMBEDDING_DIM
+    response = Mock()
+    response.json.return_value = {
+        "data": [
+            {"index": 0, "embedding": vector},
+            {"index": 1, "embedding": vector},
+        ]
+    }
+    response.raise_for_status.return_value = None
+    post = Mock(return_value=response)
+    monkeypatch.setattr("rag.embeddings.requests.post", post)
+
+    vectors = get_ingest_embeddings(["a", "b", "c", "d"], api_key="test-key")
+
+    assert len(vectors) == 4
+    assert post.call_count == 2
+    first_input = post.call_args_list[0].kwargs["json"]["input"]
+    assert first_input == ["a", "b"]
 
 
 def test_get_embedding_rejects_unexpected_dimension(

@@ -1,8 +1,8 @@
 """Process-wide ingest concurrency gate.
 
-``RAG_INGEST_CONCURRENCY`` (default 1) bounds overlapping ``ingest_bytes``
-work so peak RAM does not multiply. ``/health`` reports ``ingest_busy`` from
-the in-flight count.
+``RAG_INGEST_CONCURRENCY`` (default 1) bounds overlapping ingest work so
+peak RAM does not multiply. ``/health`` reports ``ingest_busy`` from the
+in-flight count.
 
 ``RAG_INGEST_WAIT_SEC`` controls what a blocked caller does:
 
