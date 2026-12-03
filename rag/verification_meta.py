@@ -171,6 +171,13 @@ FIGURE_EXCLUDED_KEYS = frozenset(
     }
 )
 
+# Catalog search nicknames stored on document extra (default ``[]``).
+# Accepted by PATCH /documents/{id}/metadata without being a reserved extra key.
+CATALOG_ALIAS_KEY = "aliases"
+MAX_ALIASES = 20
+MAX_ALIAS_LEN = 200
+CATALOG_SEARCH_KEYS = frozenset({CATALOG_ALIAS_KEY})
+
 # PATCH /documents/{id}/metadata: JSON null deletes these payload keys.
 DELETABLE_VERIFICATION_FIELDS = frozenset(
     {
@@ -190,6 +197,7 @@ DELETABLE_VERIFICATION_FIELDS = frozenset(
         "qg_verze",
         "doc_status",
         "correction_note",
+        CATALOG_ALIAS_KEY,
     }
 )
 # Only allowed as null in the same request as ``verification: null``.
@@ -372,6 +380,39 @@ def _list_or_string(value: object, *, path: str) -> list[str] | str:
             out.append(item)
         return out
     raise DocumentMetadataError(f"{path} must be a string or list of strings")
+
+
+def _normalize_aliases(value: object, *, path: str = CATALOG_ALIAS_KEY) -> list[str]:
+    """Return a capped list of non-empty alias strings (default ``[]``)."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw_items: list[object] = [value]
+    elif isinstance(value, list):
+        raw_items = list(value)
+    else:
+        raise DocumentMetadataError(f"{path} must be a list of strings")
+    if len(raw_items) > MAX_ALIASES:
+        raise DocumentMetadataError(f"{path} may contain at most {MAX_ALIASES} items")
+    out: list[str] = []
+    for index, item in enumerate(raw_items):
+        if not isinstance(item, str):
+            raise DocumentMetadataError(f"{path}[{index}] must be a string")
+        text = item.strip()
+        if not text:
+            continue
+        if len(text) > MAX_ALIAS_LEN:
+            raise DocumentMetadataError(
+                f"{path}[{index}] must be at most {MAX_ALIAS_LEN} characters"
+            )
+        if text not in out:
+            out.append(text)
+    return out
+
+
+def normalize_aliases(value: object, *, path: str = CATALOG_ALIAS_KEY) -> list[str]:
+    """Return a capped list of non-empty alias strings (default ``[]``)."""
+    return _normalize_aliases(value, path=path)
 
 
 def _normalize_quote(
@@ -618,6 +659,7 @@ def normalize_verification_metadata(
         key
         for key in data
         if key not in FLAT_PAYLOAD_KEYS
+        and key not in CATALOG_SEARCH_KEYS
         and not str(key).startswith("qg_body_")
         and key not in {"overil", "overeno_dne"}
     ]
@@ -706,6 +748,9 @@ def normalize_verification_metadata(
             if not isinstance(value, (str, dict)):
                 raise DocumentMetadataError("zdroj must be a string or object")
             out[key] = value
+            continue
+        if key == CATALOG_ALIAS_KEY:
+            out[key] = _normalize_aliases(value, path=key)
             continue
         if key == "verification":
             if not isinstance(value, list):

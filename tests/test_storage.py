@@ -51,8 +51,57 @@ def test_write_and_read_processed_artifacts(rag_storage: RagStorage) -> None:
     catalog = rag_storage.list_documents()
     assert len(catalog) == 1
     assert catalog[0]["doc_id"] == doc_id
+    assert catalog[0]["title"] == "note"
+    assert catalog[0]["tags"] == []
+    assert catalog[0]["aliases"] == []
     iterated = list(rag_storage.iter_documents())
     assert iterated == catalog
+
+
+def test_upsert_index_entry_writes_title_tags_aliases(rag_storage: RagStorage) -> None:
+    """New catalog rows store optional search fields additively."""
+    doc_id = "c790f465-43a7-4889-9850-b75adfcf2091"
+    rag_storage.save_original(doc_id, "secese_stavba_Q31958159.md", b"# villa")
+    meta = rag_storage.write_processed(
+        doc_id=doc_id,
+        filename="secese_stavba_Q31958159.md",
+        mime="text/markdown",
+        sha256="villa",
+        fulltext="# Vila bratří Mahlerů",
+        chunks=[{"index": 0, "text": "Vila bratří Mahlerů", "page": 0}],
+    )
+    meta.extra["title"] = "Vila bratří Mahlerů"
+    meta.extra["tags"] = ["secese"]
+    meta.extra["aliases"] = ["Mahlerova vila"]
+    rag_storage.write_meta(meta)
+    entry = rag_storage.list_documents()[0]
+    assert entry["title"] == "Vila bratří Mahlerů"
+    assert entry["tags"] == ["secese"]
+    assert entry["aliases"] == ["Mahlerova vila"]
+
+
+def test_write_meta_without_extra_title_keeps_markdown_catalog_title(
+    rag_storage: RagStorage,
+) -> None:
+    """write_meta without extra.title stores the markdown heading, not ``""``."""
+    doc_id = "c790f465-43a7-4889-9850-b75adfcf2091"
+    rag_storage.save_original(doc_id, "secese_stavba_Q31958159.md", b"# villa")
+    meta = rag_storage.write_processed(
+        doc_id=doc_id,
+        filename="secese_stavba_Q31958159.md",
+        mime="text/markdown",
+        sha256="villa-no-title",
+        fulltext="# Vila bratří Mahlerů\nSecese.",
+        chunks=[{"index": 0, "text": "Vila bratří Mahlerů", "page": 0}],
+    )
+    assert not str(meta.extra.get("title") or "").strip()
+    after_ingest = rag_storage.list_documents()[0]
+    assert after_ingest["title"] == "Vila bratří Mahlerů"
+    meta.extra["aliases"] = ["Mahlerova vila"]
+    rag_storage.write_meta(meta)
+    after_patch = rag_storage.list_documents()[0]
+    assert after_patch["title"] == "Vila bratří Mahlerů"
+    assert after_patch["aliases"] == ["Mahlerova vila"]
 
 
 def test_meta_preserves_original_lat_lon_and_extra(rag_storage: RagStorage) -> None:

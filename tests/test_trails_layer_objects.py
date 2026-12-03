@@ -16,6 +16,7 @@ from rag.storage import DocumentMeta, ImageMeta, RagStorage
 from rag.trails_layer_objects import (
     PR_STAV_BUDOVA,
     PR_STAV_FASADA,
+    _document_aliases,
     ack_key,
     build_layer_object_ops,
     classify_catalog_response,
@@ -30,6 +31,7 @@ from rag.trails_layer_objects import (
     objects_outbox_lock,
     sync_layer_objects_to_trails,
 )
+from rag.verification_meta import MAX_ALIAS_LEN, MAX_ALIASES
 
 
 def _geo(**overrides: object) -> dict[str, Any]:
@@ -321,6 +323,48 @@ def test_build_ops_building_and_facade(tmp_path: Path) -> None:
         assert "fingerprint" in op
         assert "source" not in op
         assert op["fingerprint"] == object_fingerprint(op)
+
+
+def test_upsert_body_forwards_nonempty_aliases(tmp_path: Path) -> None:
+    """Non-empty extra.aliases are sent on Trails upsert and hashed."""
+    meta = _meta(tmp_path, tags=["secese"], geo=_geo())
+    meta.extra["aliases"] = ["Mahlerova vila", "Vila bratrů Mahlerových"]
+    ops = build_layer_object_ops(meta, previously_acked={})
+    upserts = [op for op in ops if op["op"] == "upsert"]
+    assert upserts
+    body = upserts[0]
+    assert body["aliases"] == ["Mahlerova vila", "Vila bratrů Mahlerových"]
+    assert body["fingerprint"] == object_fingerprint(body)
+    without = dict(body)
+    without.pop("aliases")
+    without.pop("fingerprint")
+    assert object_fingerprint(body) != object_fingerprint(without)
+
+
+def test_upsert_body_omits_empty_aliases(tmp_path: Path) -> None:
+    """Empty aliases stay off the Trails body for backward compatibility."""
+    meta = _meta(tmp_path, tags=["secese"], geo=_geo())
+    meta.extra["aliases"] = []
+    ops = build_layer_object_ops(meta, previously_acked={})
+    upserts = [op for op in ops if op["op"] == "upsert"]
+    assert upserts
+    assert "aliases" not in upserts[0]
+
+
+def test_document_aliases_caps_count_and_length(tmp_path: Path) -> None:
+    """Oversized stored aliases are trimmed to Trails 20×200 before upsert."""
+    meta = _meta(tmp_path, tags=["secese"], geo=_geo())
+    meta.extra["aliases"] = [
+        f"alias-{index:02d}-" + ("x" * 250) for index in range(MAX_ALIASES + 5)
+    ]
+    capped = _document_aliases(meta)
+    assert len(capped) == MAX_ALIASES
+    assert all(len(item) == MAX_ALIAS_LEN for item in capped)
+    assert capped[0].startswith("alias-00-")
+    ops = build_layer_object_ops(meta, previously_acked={})
+    upserts = [op for op in ops if op["op"] == "upsert"]
+    assert upserts
+    assert upserts[0]["aliases"] == capped
 
 
 def test_build_ops_absent_when_hidden(tmp_path: Path) -> None:

@@ -86,7 +86,9 @@ from rag.vectorstore import (
     knowledge_locality_filter,
     list_locality_links,
     locality_link_stats,
+    merge_query_filters,
     search_similar,
+    source_type_filter,
     upsert_locality_links,
     verify_locality_link,
 )
@@ -986,12 +988,14 @@ def register_mcp_tools(
 
         Optional ``obec_id`` / ``cast_obce`` filter hits whose denormalized
         ``localities`` / ``cast_obce`` payload arrays contain those values.
-        ``only_verified`` / ``min_status`` apply to ``pdf_figure`` hits;
-        ``rejected`` figures are always omitted. Empty strings omit filters.
-        Superseded and retracted documents are omitted unless
-        ``include_superseded`` is true. ``format=text`` (default) returns
-        legacy Source/Content blocks; ``format=json`` returns structured
-        hits including ``page_image_id``.
+        ``include_figures=false`` excludes ``pdf_figure`` / ``pdf_image``
+        via a Qdrant ``source_type`` filter before top-K. ``only_verified``
+        / ``min_status`` apply to ``pdf_figure`` hits; ``rejected`` figures
+        are always omitted. Empty strings omit filters. Superseded and
+        retracted documents are omitted unless ``include_superseded`` is
+        true. ``format=text`` (default) returns legacy Source/Content
+        blocks; ``format=json`` returns structured hits including
+        ``page_image_id``.
         """
 
         def _body() -> str:
@@ -1006,6 +1010,10 @@ def register_mcp_tools(
                     obec_id=obec_id.strip() or None,
                     cast_obce=cast_obce.strip() or None,
                 )
+                query_filter = merge_query_filters(
+                    locality_filter,
+                    source_type_filter(exclude_figures=not include_figures),
+                )
                 fetch_limit = (
                     limit * 4 if (only_verified or min_status.strip()) else limit
                 )
@@ -1015,7 +1023,7 @@ def register_mcp_tools(
                     limit=fetch_limit,
                     collection_name=collection_name,
                     vector_name=TEXT_VECTOR_NAME,
-                    query_filter=locality_filter,
+                    query_filter=query_filter,
                     include_superseded=include_superseded,
                 )
                 logger.info("MCP search returned %s hits", len(results))
@@ -1026,9 +1034,9 @@ def register_mcp_tools(
                 for res in results:
                     payload: dict[str, Any] = res.payload or {}
                     st = payload.get("source_type", "pdf_chunk")
+                    if st in ("pdf_figure", "pdf_image") and not include_figures:
+                        continue
                     if st == "pdf_figure":
-                        if not include_figures:
-                            continue
                         vstat = str(payload.get("verification_status") or "unverified")
                         if vstat == "rejected":
                             continue
@@ -1383,6 +1391,10 @@ def register_mcp_tools(
                     obec_id=obec_id.strip() or None,
                     cast_obce=cast_obce.strip() or None,
                 )
+                query_filter = merge_query_filters(
+                    locality_filter,
+                    source_type_filter(exclude_figures=not include_figures),
+                )
                 fetch_limit = (
                     limit * 4 if (only_verified or min_status.strip()) else limit
                 )
@@ -1392,7 +1404,7 @@ def register_mcp_tools(
                     limit=fetch_limit,
                     collection_name=collection_name,
                     vector_name=TEXT_VECTOR_NAME,
-                    query_filter=locality_filter,
+                    query_filter=query_filter,
                     include_superseded=include_superseded,
                 )
                 json_hits: list[dict[str, Any]] = []
@@ -1400,9 +1412,9 @@ def register_mcp_tools(
                 for res in results:
                     payload: dict[str, Any] = res.payload or {}
                     st = payload.get("source_type", "pdf_chunk")
+                    if st in ("pdf_figure", "pdf_image") and not include_figures:
+                        continue
                     if st == "pdf_figure":
-                        if not include_figures:
-                            continue
                         vstat = str(payload.get("verification_status") or "unverified")
                         if vstat == "rejected":
                             continue
@@ -1503,12 +1515,14 @@ def register_mcp_tools(
         limit: int = 20,
         include_context: bool = False,
     ) -> str:
-        """Search the on-disk catalog by filename/doc_id/sha256 substring.
+        """Search the on-disk catalog by tokenized filename/title/alias match.
 
-        No embeddings and no Qdrant similarity. When ``include_context`` is
-        true, each match is wrapped with the same reader-local context bundle
-        as ``get_document_context`` (catalog/versions/locality/related).
-        Empty ``query`` returns the newest catalog entries up to ``limit``.
+        No embeddings and no Qdrant similarity. Matches ``filename``,
+        ``doc_id``, ``title``, ``tags``, and ``aliases`` (diacritics-
+        insensitive, with light Czech possessive suffix stripping). When
+        ``include_context`` is true, each match is wrapped with the same
+        reader-local context bundle as ``get_document_context``. Empty
+        ``query`` returns the newest catalog entries up to ``limit``.
         """
 
         def _body() -> str:

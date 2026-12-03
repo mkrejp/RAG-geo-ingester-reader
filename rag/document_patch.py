@@ -17,10 +17,12 @@ from rag.processing import guess_mime, is_supported_filename
 from rag.provenance_meta import normalize_provenance_metadata, split_metadata_patch
 from rag.storage import DocumentMeta, RagStorage
 from rag.verification_meta import (
+    CATALOG_ALIAS_KEY,
     FLAT_PAYLOAD_KEYS,
     DocumentMetadataError,
     chunk_payload_fields,
     figure_payload_fields,
+    normalize_aliases,
     normalize_verification_metadata,
     validate_merged_lifecycle_fields,
 )
@@ -306,6 +308,8 @@ def validate_extra_patch(extra: Mapping[str, Any]) -> dict[str, Any]:
 
     ``None`` values mean "remove this extra key". Other values must be
     JSON-serializable. Reserved catalog and Qdrant payload names are rejected.
+    ``extra.aliases`` is normalized with the same 20×200 cap as
+    ``PATCH /documents/{id}/metadata``.
     """
     if not isinstance(extra, Mapping):
         raise DocumentPatchError("extra must be an object")
@@ -324,6 +328,12 @@ def validate_extra_patch(extra: Mapping[str, Any]) -> dict[str, Any]:
             )
         if key in _RESERVED_EXTRA_KEYS:
             raise DocumentPatchError(f"extra key {key!r} is reserved")
+        if key == CATALOG_ALIAS_KEY and value is not None:
+            try:
+                cleaned[key] = normalize_aliases(value, path=f"extra.{key}")
+            except DocumentMetadataError as exc:
+                raise DocumentPatchError(str(exc)) from exc
+            continue
         if value is not None:
             _jsonable(value, path=f"extra.{key}")
         cleaned[key] = value

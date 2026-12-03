@@ -35,6 +35,7 @@ from rag.vectorstore import (
     locality_link_stats,
     open_qdrant,
     search_similar,
+    source_type_filter,
     upsert_locality_links,
     verify_locality_link,
 )
@@ -522,5 +523,104 @@ def test_link_locality_denormalizes_knowledge_payload(tmp_path: Path) -> None:
         assert [str(hit.id) for hit in part] == [point_id]
         count = client.count("client_domain_knowledge")
         assert count.count == 1
+    finally:
+        client.close()
+
+
+def _source_type_must_not_values(query_filter: object) -> set[str]:
+    """Collect ``source_type`` values excluded by ``must_not`` clauses."""
+    values: set[str] = set()
+    must_not = getattr(query_filter, "must_not", None) or []
+    for condition in must_not:
+        key = getattr(condition, "key", None)
+        match = getattr(condition, "match", None)
+        value = getattr(match, "value", None) if match is not None else None
+        if key == "source_type" and value is not None:
+            values.add(str(value))
+    return values
+
+
+def test_source_type_filter_none_when_figures_included() -> None:
+    """``exclude_figures=False`` must not add a Qdrant payload filter."""
+    assert source_type_filter(exclude_figures=False) is None
+
+
+def test_source_type_filter_applied_inside_query_points(tmp_path: Path) -> None:
+    """Figure exclusion is a ``query_points`` filter, not a post-K Python drop.
+
+    When ``pdf_figure`` / ``pdf_image`` points would otherwise fill ``limit``,
+    the text chunk still occupies the requested quota.
+    """
+    qdrant_dir = tmp_path / "qdrant"
+    client = open_qdrant(qdrant_dir)
+    try:
+        query_vector = [1.0] + [0.0] * (EMBEDDING_DIM - 1)
+        figure_vector = [0.95] + [0.05] * (EMBEDDING_DIM - 1)
+        chunk_vector = [0.0] * (EMBEDDING_DIM - 1) + [1.0]
+        points = [
+            PointStruct(
+                id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                vector=build_named_vector(text_vector=chunk_vector),
+                payload={
+                    "doc_id": "villa-doc",
+                    "text": "Vila bratří Mahlerů building chunk",
+                    "source_type": "pdf_chunk",
+                },
+            )
+        ]
+        for index in range(8):
+            points.append(
+                PointStruct(
+                    id=f"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb{index:02d}",
+                    vector=build_named_vector(text_vector=figure_vector),
+                    payload={
+                        "doc_id": "villa-doc",
+                        "text": f"junk figure {index}",
+                        "source_type": "pdf_figure" if index % 2 == 0 else "pdf_image",
+                    },
+                )
+            )
+        client.upsert(
+            collection_name="client_domain_knowledge",
+            points=points,
+            wait=True,
+        )
+
+        captured: dict[str, Any] = {}
+        original = client.query_points
+
+        def _capture_query_points(*args: Any, **kwargs: Any) -> Any:
+            """Record ``query_filter`` / ``limit`` passed into Qdrant."""
+            captured["query_filter"] = kwargs.get("query_filter")
+            captured["limit"] = kwargs.get("limit")
+            return original(*args, **kwargs)
+
+        client.query_points = _capture_query_points  # type: ignore[method-assign]
+
+        filtered = search_similar(
+            client,
+            query_vector=query_vector,
+            limit=3,
+            query_filter=source_type_filter(exclude_figures=True),
+        )
+        assert captured["limit"] == 3
+        assert "pdf_figure" in _source_type_must_not_values(captured["query_filter"])
+        assert "pdf_image" in _source_type_must_not_values(captured["query_filter"])
+        assert len(filtered) == 1
+        assert (filtered[0].payload or {}).get("source_type") == "pdf_chunk"
+        assert "Mahlerů" in str((filtered[0].payload or {}).get("text") or "")
+
+        unfiltered = search_similar(
+            client,
+            query_vector=query_vector,
+            limit=3,
+        )
+        unfiltered_types = {
+            str((hit.payload or {}).get("source_type")) for hit in unfiltered
+        }
+        assert "pdf_figure" in unfiltered_types or "pdf_image" in unfiltered_types
+        assert all(
+            (hit.payload or {}).get("source_type") != "pdf_chunk" for hit in unfiltered
+        )
     finally:
         client.close()

@@ -8,6 +8,8 @@ models are loaded — query vectors still use the configured query provider
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from typing import Any, Mapping
 
 from qdrant_client import QdrantClient
@@ -35,7 +37,26 @@ _CATALOG_KEYS = (
     "figure_index_version",
     "figures_count",
     "figures_status",
+    "title",
+    "tags",
+    "aliases",
 )
+_SEARCH_FIELD_KEYS = ("title", "tags", "aliases")
+# Longest-first NFKD-folded Czech possessive suffixes (ů→u, ý→y, é→e).
+_CZECH_POSSESSIVE_SUFFIXES = (
+    "ovych",
+    "oveho",
+    "ova",
+    "ovy",
+    "ovu",
+    "ove",
+    "uv",
+    "u",
+)
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+# Process-local lazy fill of missing index title/tags/aliases.
+# Never rewrite index.json on a reader.
+_CATALOG_ENRICH_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 _LIFECYCLE_EXTRA_KEYS = (
     "doc_status",
     "superseded_by",
@@ -90,7 +111,7 @@ def catalog_entry_for_doc(storage: RagStorage, doc_id: str) -> dict[str, Any] | 
 
 def _catalog_from_meta(meta: DocumentMeta) -> dict[str, Any]:
     """Build a catalog-shaped summary from ``DocumentMeta``."""
-    return {
+    entry = {
         "doc_id": meta.doc_id,
         "filename": meta.filename,
         "mime": meta.mime,
@@ -102,6 +123,8 @@ def _catalog_from_meta(meta: DocumentMeta) -> dict[str, Any]:
         "figures_count": meta.figures_count,
         "figures_status": meta.figures_status,
     }
+    entry.update(_search_fields_from_meta(meta))
+    return {key: value for key, value in entry.items() if value not in (None, "")}
 
 
 def lifecycle_from_meta(meta: DocumentMeta | None) -> dict[str, Any]:
@@ -365,37 +388,201 @@ def enrich_knowledge_hit(
     return hit
 
 
+def fold_search_text(text: str) -> str:
+    """Return NFKD-folded, diacritics-stripped, casefolded text."""
+    normalized = unicodedata.normalize("NFKD", text)
+    stripped = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    return stripped.casefold()
+
+
+def strip_czech_possessive(token: str) -> str:
+    """Strip a light Czech possessive/adjectival suffix from a folded token.
+
+    Applied only when ``token`` length is at least 5, so ``mahlerova``,
+    ``Mahlerů`` (folded ``mahleru``), and ``Mahlerových`` (folded
+    ``mahlerovych``) all reduce to ``mahler``.
+    """
+    if len(token) < 5:
+        return token
+    for suffix in _CZECH_POSSESSIVE_SUFFIXES:
+        if token.endswith(suffix) and len(token) > len(suffix):
+            return token[: -len(suffix)]
+    return token
+
+
+def tokenize_search_text(text: str) -> list[str]:
+    """Split ``text`` into folded alphanumeric tokens with suffix stripping."""
+    folded = fold_search_text(text)
+    tokens: list[str] = []
+    for raw in _NON_ALNUM_RE.split(folded):
+        if not raw:
+            continue
+        stripped = strip_czech_possessive(raw)
+        if stripped:
+            tokens.append(stripped)
+    return tokens
+
+
+def _string_list(value: object) -> list[str]:
+    """Normalize tags/aliases to a de-duplicated list of non-empty strings."""
+    items: list[str] = []
+    if isinstance(value, str):
+        raw_items: list[object] = [value]
+    elif isinstance(value, list):
+        raw_items = list(value)
+    else:
+        return []
+    for item in raw_items:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if text and text not in items:
+            items.append(text)
+    return items
+
+
+def _title_from_extra(extra: Mapping[str, Any]) -> str:
+    """Return a display title stored on document extra, if any."""
+    for key in ("hlavni_prvek", "title", "name", "caption", "label"):
+        value = extra.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, Mapping):
+            for lang in ("cs", "cz", "ces", "czech", "en"):
+                item = value.get(lang)
+                if isinstance(item, str) and item.strip():
+                    return item.strip()
+            for item in value.values():
+                if isinstance(item, str) and item.strip():
+                    return item.strip()
+    return ""
+
+
+def _search_fields_from_meta(meta: DocumentMeta | None) -> dict[str, Any]:
+    """Collect catalog search fields from metadata extra (and display title)."""
+    if meta is None:
+        return {"title": "", "tags": [], "aliases": []}
+    extra = meta.extra if isinstance(meta.extra, dict) else {}
+    title = _title_from_extra(extra)
+    if not title:
+        from rag.trails_layer_objects import layer_object_display_name
+
+        title = layer_object_display_name(meta)
+    return {
+        "title": title,
+        "tags": _string_list(extra.get("tags")),
+        "aliases": _string_list(extra.get("aliases")),
+    }
+
+
+def _compact_catalog_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """Return catalog keys present on ``entry``, omitting empty scalars."""
+    compact: dict[str, Any] = {}
+    for key in _CATALOG_KEYS:
+        if key not in entry:
+            continue
+        value = entry.get(key)
+        if value in (None, ""):
+            continue
+        compact[key] = value
+    return compact
+
+
+def _search_field_missing(entry: Mapping[str, Any], key: str) -> bool:
+    """Return True when an index search field should be lazy-filled.
+
+    Empty ``title`` (``""`` / whitespace / ``None``) is treated as missing so
+    ``catalog_search_fields`` writes that persist ``title=""`` still pick up
+    the markdown heading. Empty ``tags`` / ``aliases`` lists are valid stored
+    defaults and are not re-read from meta.
+    """
+    if key not in entry:
+        return True
+    value = entry.get(key)
+    if key == "title":
+        return not isinstance(value, str) or not value.strip()
+    return False
+
+
+def _enrich_catalog_entry(
+    storage: RagStorage, entry: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Fill missing title/tags/aliases from ``meta.json`` once per process.
+
+    Does not rewrite ``index.json``. Old catalog rows without the new keys,
+    and rows whose ``title`` is empty, still match via this cache.
+    """
+    merged = dict(entry)
+    missing = [key for key in _SEARCH_FIELD_KEYS if _search_field_missing(merged, key)]
+    if not missing:
+        return merged
+    doc_id = str(merged.get("doc_id") or "").strip()
+    if not doc_id:
+        for key in missing:
+            merged[key] = [] if key != "title" else ""
+        return merged
+    cache_key = (str(storage.root), doc_id)
+    cached = _CATALOG_ENRICH_CACHE.get(cache_key)
+    if cached is None:
+        cached = _search_fields_from_meta(storage.read_meta(doc_id))
+        _CATALOG_ENRICH_CACHE[cache_key] = cached
+    for key in missing:
+        merged[key] = cached.get(key, [] if key != "title" else "")
+    return merged
+
+
+def _catalog_haystack(entry: Mapping[str, Any]) -> str:
+    """Build a suffix-stripped token haystack for one catalog row."""
+    parts: list[str] = [
+        str(entry.get("filename") or ""),
+        str(entry.get("title") or ""),
+        str(entry.get("doc_id") or ""),
+        str(entry.get("sha256") or ""),
+        str(entry.get("mime") or ""),
+        str(entry.get("status") or ""),
+    ]
+    parts.extend(_string_list(entry.get("tags")))
+    parts.extend(_string_list(entry.get("aliases")))
+    tokens: list[str] = []
+    for part in parts:
+        tokens.extend(tokenize_search_text(part))
+    return " ".join(tokens)
+
+
+def catalog_entry_matches(entry: Mapping[str, Any], query: str) -> bool:
+    """Return whether every normalized query token is in the catalog haystack."""
+    query_tokens = tokenize_search_text(query)
+    if not query_tokens:
+        return False
+    haystack = _catalog_haystack(entry)
+    return all(token in haystack for token in query_tokens)
+
+
 def search_catalog(
     storage: RagStorage,
     *,
     query: str,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
-    """Filter the on-disk catalog by substring match (no embeddings).
+    """Filter the on-disk catalog by tokenized, diacritics-insensitive match.
 
-    Matches ``filename``, ``doc_id``, ``sha256``, ``mime``, and ``status``.
+    Uses ``index.json`` fields (``filename``, ``doc_id``, ``sha256``,
+    ``mime``, ``status``, plus optional ``title`` / ``tags`` / ``aliases``).
+    Does not open every meta file on each query; missing search fields are
+    lazy-filled from ``read_meta`` into a process-local cache.
     """
-    needle = query.strip().lower()
+    needle = query.strip()
     limit_n = _clamp_int(limit, default=20, minimum=1, maximum=100)
     if not needle:
-        return storage.list_documents()[:limit_n]
+        return [
+            _compact_catalog_entry(entry)
+            for entry in storage.list_documents()[:limit_n]
+        ]
     hits: list[dict[str, Any]] = []
     for entry in storage.list_documents():
-        haystacks = (
-            str(entry.get("filename") or ""),
-            str(entry.get("doc_id") or ""),
-            str(entry.get("sha256") or ""),
-            str(entry.get("mime") or ""),
-            str(entry.get("status") or ""),
-        )
-        if any(needle in part.lower() for part in haystacks):
-            hits.append(
-                {
-                    key: entry.get(key)
-                    for key in _CATALOG_KEYS
-                    if key in entry and entry.get(key) not in (None, "")
-                }
-            )
+        enriched = _enrich_catalog_entry(storage, entry)
+        if catalog_entry_matches(enriched, needle):
+            hits.append(_compact_catalog_entry(enriched))
         if len(hits) >= limit_n:
             break
     return hits

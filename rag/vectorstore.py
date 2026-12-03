@@ -522,6 +522,26 @@ def knowledge_locality_filter(
     return Filter(must=must)
 
 
+FIGURE_SOURCE_TYPES: tuple[str, ...] = ("pdf_figure", "pdf_image")
+
+
+def source_type_filter(*, exclude_figures: bool) -> Filter | None:
+    """Exclude figure-like ``source_type`` values before Qdrant top-K.
+
+    Reuses the existing KEYWORD index on ``source_type``. When
+    ``exclude_figures`` is true, ``pdf_figure`` and ``pdf_image`` points are
+    omitted from ``query_points`` rather than dropped after fetch.
+    """
+    if not exclude_figures:
+        return None
+    return Filter(
+        must_not=[
+            FieldCondition(key="source_type", match=MatchValue(value=source_type))
+            for source_type in FIGURE_SOURCE_TYPES
+        ]
+    )
+
+
 def document_lifecycle_filter(*, include_superseded: bool = False) -> Filter | None:
     """Exclude ``doc_status`` superseded/retracted points unless opted in.
 

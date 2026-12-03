@@ -255,6 +255,44 @@ def test_patch_document_metadata_http(
     assert bad.status_code == 400
 
 
+def test_patch_document_metadata_accepts_aliases(client: TestClient) -> None:
+    """PATCH /documents/{id}/metadata stores colloquial ``aliases`` on extra."""
+    upload = client.post(
+        "/upload",
+        files={
+            "file": (
+                "secese_stavba_Q31958159.md",
+                b"# Vila bratru Mahleru\nSecese vila.",
+                "text/markdown",
+            )
+        },
+    )
+    assert upload.status_code == 200
+    doc_id = upload.json()["doc_id"]
+    patched = client.patch(
+        f"/documents/{doc_id}/metadata",
+        json={
+            "aliases": ["Mahlerova vila", "Vila bratrů Mahlerových"],
+            "reliability": 2,
+        },
+    )
+    assert patched.status_code == 200
+    body = patched.json()
+    assert body["meta"]["aliases"] == [
+        "Mahlerova vila",
+        "Vila bratrů Mahlerových",
+    ]
+    fetched = client.get(f"/documents/{doc_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["aliases"] == [
+        "Mahlerova vila",
+        "Vila bratrů Mahlerových",
+    ]
+    catalog = client.get("/documents").json()
+    entry = next(item for item in catalog["documents"] if item["doc_id"] == doc_id)
+    assert entry["aliases"] == ["Mahlerova vila", "Vila bratrů Mahlerových"]
+
+
 def test_patch_document_metadata_requires_bearer(
     rag_root: Path,
     accnt_root: Path,

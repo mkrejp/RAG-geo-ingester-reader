@@ -45,7 +45,13 @@ from rag.novita_rerank import (
 from rag.provenance_meta import build_image_delivery_urls
 from rag.search_hits import build_knowledge_hit
 from rag.storage import RagStorage
-from rag.vectorstore import TEXT_VECTOR_NAME, knowledge_locality_filter, search_similar
+from rag.vectorstore import (
+    TEXT_VECTOR_NAME,
+    knowledge_locality_filter,
+    merge_query_filters,
+    search_similar,
+    source_type_filter,
+)
 
 DEFAULT_LIMIT = 5
 DEFAULT_RELATED_LIMIT = 5
@@ -116,10 +122,10 @@ def knowledge_hit_allowed(
 ) -> bool:
     """Return whether a Qdrant knowledge payload passes figure filters."""
     source_type = str(payload.get("source_type") or "pdf_chunk")
+    if source_type in ("pdf_figure", "pdf_image") and not include_figures:
+        return False
     if source_type != "pdf_figure":
         return True
-    if not include_figures:
-        return False
     status = str(payload.get("verification_status") or "unverified")
     if status == "rejected":
         return False
@@ -188,13 +194,17 @@ def _retrieve_hits(
         obec_id=obec_id.strip() or None,
         cast_obce=cast_obce.strip() or None,
     )
+    query_filter = merge_query_filters(
+        locality_filter,
+        source_type_filter(exclude_figures=not include_figures),
+    )
     results = search_similar(
         qdrant,
         query_vector=query_vector,
         limit=fetch_limit,
         collection_name=collection_name,
         vector_name=TEXT_VECTOR_NAME,
-        query_filter=locality_filter,
+        query_filter=query_filter,
         include_superseded=include_superseded,
     )
     hits: list[dict[str, Any]] = []

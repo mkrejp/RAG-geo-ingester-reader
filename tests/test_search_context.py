@@ -14,6 +14,8 @@ from rag.search_context import (
     catalog_entry_for_doc,
     neighbor_chunks_for_hit,
     search_catalog,
+    strip_czech_possessive,
+    tokenize_search_text,
 )
 from rag.storage import DocumentMeta, RagStorage
 from rag.vectorstore import ensure_locality_links_collection, upsert_locality_links
@@ -88,6 +90,127 @@ def test_search_catalog_substring(storage: RagStorage) -> None:
     hits = search_catalog(storage, query="prague", limit=10)
     assert len(hits) == 1
     assert hits[0]["filename"] == "prague-guide.txt"
+
+
+def test_czech_possessive_suffix_strip() -> None:
+    """Colloquial and genitive Mahler forms collapse to the same stem."""
+    assert tokenize_search_text("mahlerova") == ["mahler"]
+    assert tokenize_search_text("Mahlerů") == ["mahler"]
+    assert tokenize_search_text("Mahlerových") == ["mahler"]
+    assert strip_czech_possessive("vila") == "vila"
+
+
+def _write_mahler_villa(
+    storage: RagStorage, *, include_extra_title: bool = True
+) -> DocumentMeta:
+    """Persist Vila bratří Mahlerů with colloquial aliases and a Wikidata filename."""
+    doc_id = "c790f465-43a7-4889-9850-b75adfcf2091"
+    meta = storage.write_processed(
+        doc_id=doc_id,
+        filename="secese_stavba_Q31958159.md",
+        mime="text/markdown",
+        sha256="mahler-sha",
+        fulltext="# Vila bratří Mahlerů\nSecese vila v Havlíčkově Brodě.",
+        chunks=[
+            {
+                "index": 0,
+                "text": "Vila bratří Mahlerů v Havlíčkově Brodě.",
+                "page": 0,
+            }
+        ],
+    )
+    if include_extra_title:
+        meta.extra["title"] = "Vila bratří Mahlerů"
+    meta.extra["aliases"] = ["Mahlerova vila", "Vila bratrů Mahlerových"]
+    meta.extra["tags"] = ["secese"]
+    storage.write_meta(meta)
+    return meta
+
+
+def test_search_catalog_mahlerova_vila_lexical_hits(storage: RagStorage) -> None:
+    """Filename without mahler still hits via title aliases and Czech suffixes."""
+    meta = _write_mahler_villa(storage)
+    for query in ("Mahlerova vila", "mahlerova vila", "Vila bratří Mahlerů"):
+        hits = search_catalog(storage, query=query, limit=10)
+        assert len(hits) == 1, query
+        assert hits[0]["doc_id"] == meta.doc_id
+        assert hits[0]["filename"] == "secese_stavba_Q31958159.md"
+        assert hits[0]["title"] == "Vila bratří Mahlerů"
+
+
+def test_search_catalog_old_index_entry_without_title_keys(
+    storage: RagStorage,
+) -> None:
+    """Old ``index.json`` rows without title/tags/aliases still match filename."""
+    _write_doc(
+        storage,
+        "66666666-6666-4666-8666-666666666666",
+        filename="legacy-prague.txt",
+    )
+    catalog = storage.list_documents()
+    stripped = [
+        {
+            key: value
+            for key, value in entry.items()
+            if key not in {"title", "tags", "aliases"}
+        }
+        for entry in catalog
+    ]
+    storage._write_index(stripped)
+    hits = search_catalog(storage, query="legacy-prague", limit=10)
+    assert len(hits) == 1
+    assert hits[0]["filename"] == "legacy-prague.txt"
+
+
+def test_search_catalog_write_meta_without_extra_title(storage: RagStorage) -> None:
+    """write_meta without extra.title still matches heading and colloquial queries."""
+    meta = _write_mahler_villa(storage, include_extra_title=False)
+    assert not str(meta.extra.get("title") or "").strip()
+    heading_hits = search_catalog(storage, query="Vila bratří Mahlerů", limit=10)
+    colloquial_hits = search_catalog(storage, query="mahlerova vila", limit=10)
+    assert [hit["doc_id"] for hit in heading_hits] == [meta.doc_id]
+    assert [hit["doc_id"] for hit in colloquial_hits] == [meta.doc_id]
+    assert heading_hits[0]["title"] == "Vila bratří Mahlerů"
+
+    blanked = [{**entry, "title": ""} for entry in storage.list_documents()]
+    storage._write_index(blanked)
+    blank_heading = search_catalog(storage, query="Vila bratří Mahlerů", limit=10)
+    blank_colloquial = search_catalog(storage, query="mahlerova vila", limit=10)
+    assert [hit["doc_id"] for hit in blank_heading] == [meta.doc_id]
+    assert [hit["doc_id"] for hit in blank_colloquial] == [meta.doc_id]
+    assert blank_heading[0]["title"] == "Vila bratří Mahlerů"
+
+
+def test_search_catalog_lazy_fills_markdown_title_without_rewriting_index(
+    storage: RagStorage,
+) -> None:
+    """Missing index title is filled from meta/markdown, not written back."""
+    doc_id = "c790f465-43a7-4889-9850-b75adfcf2091"
+    storage.write_processed(
+        doc_id=doc_id,
+        filename="secese_stavba_Q31958159.md",
+        mime="text/markdown",
+        sha256="villa-sha",
+        fulltext="# Vila bratří Mahlerů\nSecese.",
+        chunks=[{"index": 0, "text": "Vila bratří Mahlerů", "page": 0}],
+    )
+    catalog = storage.list_documents()
+    stripped = [
+        {
+            key: value
+            for key, value in entry.items()
+            if key not in {"title", "tags", "aliases"}
+        }
+        for entry in catalog
+    ]
+    storage._write_index(stripped)
+    before = storage.index_path.read_text(encoding="utf-8")
+    hits = search_catalog(storage, query="mahlerova vila", limit=10)
+    after = storage.index_path.read_text(encoding="utf-8")
+    assert before == after
+    assert len(hits) == 1
+    assert hits[0]["doc_id"] == doc_id
+    assert hits[0]["title"] == "Vila bratří Mahlerů"
 
 
 def test_build_document_context_includes_versions_and_locality(

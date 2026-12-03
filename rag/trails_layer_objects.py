@@ -39,7 +39,7 @@ from rag.trails_commons_images import (
     has_licensed_commons_image,
     is_brno_layer_object_candidate,
 )
-from rag.verification_meta import HIDDEN_DOC_STATUSES
+from rag.verification_meta import HIDDEN_DOC_STATUSES, MAX_ALIAS_LEN, MAX_ALIASES
 
 logger = get_logger("rag.trails_layer_objects")
 
@@ -480,8 +480,42 @@ def object_fingerprint(body: Mapping[str, Any]) -> str:
         "geo_precision": body.get("geo_precision"),
         "images": body.get("images"),
     }
+    aliases = body.get("aliases")
+    if isinstance(aliases, list) and aliases:
+        payload["aliases"] = aliases
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def _document_aliases(meta: DocumentMeta) -> list[str]:
+    """Return Trails-capped aliases from extra (default ``[]``).
+
+    Silently drops non-strings and blanks, trims, de-duplicates, truncates
+    each item to ``MAX_ALIAS_LEN`` characters, and keeps at most
+    ``MAX_ALIASES`` entries so an oversized stored list cannot 422 Trails.
+    """
+    extra = meta.extra if isinstance(meta.extra, dict) else {}
+    raw = extra.get("aliases")
+    if isinstance(raw, str):
+        raw_items: Sequence[object] = [raw]
+    elif isinstance(raw, (list, tuple)):
+        raw_items = raw
+    else:
+        return []
+    items: list[str] = []
+    for item in raw_items:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if not text:
+            continue
+        if len(text) > MAX_ALIAS_LEN:
+            text = text[:MAX_ALIAS_LEN]
+        if text not in items:
+            items.append(text)
+        if len(items) >= MAX_ALIASES:
+            break
+    return items
 
 
 def _upsert_body(
@@ -514,6 +548,9 @@ def _upsert_body(
     }
     if images:
         body["images"] = [dict(item) for item in images]
+    aliases = _document_aliases(meta)
+    if aliases:
+        body["aliases"] = aliases
     return body
 
 

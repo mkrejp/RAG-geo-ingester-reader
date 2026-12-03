@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from tests.conftest import AUTH_HEADERS, patched_embeddings
 from tests.fixtures.pdf_page_factory import build_text_layer_pdf
-from tests.test_mcp_search import MCP_HEADERS, _call_tool, _initialize
+from tests.test_mcp_search import _call_tool, _initialize
 
 
 @pytest.fixture()
@@ -110,3 +110,63 @@ def test_search_domain_knowledge_json_format(client: TestClient) -> None:
     assert hit["page_image_id"] == f"page:{doc_id}:1"
     assert hit["content"]
     assert hit["score"] is not None
+
+
+def test_search_domain_knowledge_json_include_figures_true(
+    client: TestClient,
+    fake_embed: Callable[[str], list[float]],
+) -> None:
+    """``include_figures=true`` JSON search still returns ``pdf_figure`` hits."""
+    from qdrant_client.models import PointStruct
+
+    from rag.vectorstore import build_named_vector
+
+    upload = client.post(
+        "/upload",
+        files={
+            "file": (
+                "json-villa.txt",
+                b"Structured villa chunk used as the text hit.",
+                "text/plain",
+            )
+        },
+    )
+    assert upload.status_code == 200
+    doc_id = upload.json()["doc_id"]
+    query = "Structured villa"
+    query_vector = fake_embed(query)
+    qdrant = client.app.state.qdrant
+    qdrant.upsert(
+        collection_name="client_domain_knowledge",
+        points=[
+            PointStruct(
+                id="dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                vector=build_named_vector(text_vector=query_vector),
+                payload={
+                    "doc_id": doc_id,
+                    "text": "figure of the villa facade",
+                    "content_summary": "figure of the villa facade",
+                    "source_type": "pdf_figure",
+                    "parent_document": "json-villa.txt",
+                    "verification_status": "verified",
+                    "image_id": "0123456789abcdef",
+                },
+            )
+        ],
+        wait=True,
+    )
+    _initialize(client)
+    raw = _call_tool(
+        client,
+        "search_domain_knowledge",
+        {
+            "query": query,
+            "limit": 5,
+            "format": "json",
+            "include_figures": True,
+        },
+        call_id=2,
+    )
+    hits: list[dict[str, Any]] = json.loads(raw)
+    types = {str(hit.get("source_type")) for hit in hits}
+    assert "pdf_figure" in types
