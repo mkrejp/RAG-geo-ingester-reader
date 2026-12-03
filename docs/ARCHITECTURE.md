@@ -347,7 +347,7 @@ Tool behavior:
 - `get_document_text` / `get_document_chunks`: disk reads of processed artifacts; missing ID returns a not-found string
 - `get_document_images`: JSON of `DocumentMeta.images` plus optional public URL from `PUBLIC_BASE_URL`
 - `get_image`: inline MCP image up to 5 MiB; larger files return a fetch hint (`PUBLIC_BASE_URL/images/...` or a relative path)
-- `ingest_text`: if the filename is not a supported suffix, appends `.txt`; calls `ingest_bytes`; returns JSON or `"Error ingesting text: ..."`
+- `ingest_text`: if the filename is not a supported suffix, appends `.txt`; calls `ingest_bytes`; returns JSON, a structured `{error: ingest_busy, retry_after}` object when the ingest slot is full, or `"Error ingesting text: ..."`
 - `update_document`: calls `patch_document`; empty `filename` leaves the name unchanged; `extra` merges custom keys (`null` removes). Missing ID or invalid fields return `"Error update_document: ..."`
 - `update_document_metadata`: calls `patch_document_metadata`; writes `reliability` /
   `verification[]` / `qg_verze` / `overeni_souhrn` / `doc_status` / `correction_note`.
