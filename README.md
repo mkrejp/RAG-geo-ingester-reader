@@ -184,12 +184,16 @@ Embedding REST routes (multipart upload, chunked upload, PDF alias, images, dele
 - `PATCH /documents/{doc_id}/figures/metadata` — bulk per-figure provenance (`source_url`,
   `license_id`, `attribution_text`, `license_status`, `media_asset_id`, `caption`) matched by
   `image_id` (optional `page` / `crop_index`); no re-embed; same auth as `DELETE`. Unknown
-  `image_id` values are reported per item. Fail-closed binary `GET /images/...` is unchanged.
+  `image_id` values are reported per item. Approved policy (ADR §2.2, 2026-12-03): image bytes may be served when
+  attribution is complete, including `license_id=Copyright`. **Implementation gap:** `GET /images/...` still returns
+  **403** for `license_id` `Copyright` / `Unknown` and empty/hidden `license_status` ([`image_visibility.py`](rag/image_visibility.py)).
 - `POST /documents/{doc_id}/supersede` — atomically link this document as superseded by `new_doc_id`
   (sets both sides + `doc_status=superseded`; optional `correction_note`)
 - `POST /documents/{doc_id}/unsupersede` — atomically remove that link from both documents (`doc_status` is deleted only when it is `superseded`)
 - `DELETE /documents/{doc_id}` — remove originals, processed files (including `images/` and version history), catalog row, and Qdrant points; **409** if supersession links remain
-- `GET /images/{doc_id}/{image_id}` — extracted PDF image bytes (same auth as `POST /upload`; `413` if larger than 50 MiB)
+- `GET /images/{doc_id}/{image_id}` — extracted PDF image bytes (same auth as `POST /upload`; `413` if larger than 50 MiB).
+  **Policy:** binaries allowed when provenance/attribution is complete (ADR §2.2, 2026-12-03). **Today:** **403** when
+  `license_status` is empty/hidden or `license_id` is `Copyright`/`Unknown` — legacy fail-closed gate, not the approved rule.
 - `GET /health` — liveness (`status`, `rag_data_root`, ingest/query embedding providers, `image_embedding_enabled`, `app_mode`, `writes_enabled`, `mcp_write_tools`, `release_id`, `nvidia_nim.configured`, `openrouter.configured`, `openrouter.management_configured`)
 - `GET /node-info` — public JSON: this instance (name, public URL, Railway service/region when present), catalog of nodes with Czech roles (`ZÁPIS` / `ČTENÍ` / `STOP`). No secrets
 - `GET /` — redirect to `/ui/`
@@ -414,8 +418,9 @@ Optional 0-based `page` / `page_number`, `figure_id`, and `crop_index` (index am
 on that page) are extra constraints. Allowed fields: `source_url`, `license_id`,
 `attribution_text`, `license_status`, `media_asset_id`, `caption`. Unknown `image_id` values
 are returned as `not_found` items; the rest of the batch still applies. Repeating the same
-body is idempotent (`unchanged`). Binary `GET /images/{doc_id}/{image_id}` stays fail-closed
-(empty / hidden `license_status`, or `license_id` `Copyright` / `Unknown` → **403**).
+body is idempotent (`unchanged`). Setting provenance does not by itself change §2.2 policy (attributed `Copyright` may be
+hostable). **Implementation gap:** `GET /images/{doc_id}/{image_id}` still returns **403** for empty/hidden
+`license_status` or `license_id` `Copyright` / `Unknown` until `image_binary_serving_allowed()` matches ADR §2.2.
 
 MCP `update_figure_metadata` mirrors this. Search hits (`search_domain_knowledge` JSON,
 `search_with_context`, `get_document_chunks`, `get_document_images` figures) always expose

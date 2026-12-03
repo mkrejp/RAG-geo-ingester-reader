@@ -179,6 +179,7 @@ Optional ingester figure summaries may set ``FIGURE_SUMMARY_LLM=openrouter`` (de
 That path uses ``OPENROUTER_API_KEY`` and ``FIGURE_SUMMARY_LLM_PROVIDER`` (``novita`` or ``nvidia``).
 Default OpenRouter model is ``z-ai/glm-4.6`` unless ``FIGURE_SUMMARY_LLM_MODEL`` or ``OPENROUTER_MODEL`` is set.
 A missing key or a bad response keeps the extractive summary.
+With `FIGURE_SUMMARY_LLM=openrouter` or `novita`, the ingester uses prompt profile ``ragloader-v1`` for visitor-facing figure ``caption`` plus grounded ``sentences[{text,ref}]`` from ``PAGE_CAPTION`` / OCR / ``SOURCES`` (details in [openrouter-agents.md](./openrouter-agents.md)).
 Summaries do not write vectors.
 Ingest embeddings and reader rerank stay prepaid Novita BGE-M3 / ``baai/bge-reranker-v2-m3``.
 Leave the flag ``off`` on Railway unless Marek turns it on; then set ``OPENROUTER_API_KEY`` on ``rag-timer-00001``.

@@ -1,11 +1,10 @@
 # ADR: Media server as binary + provenance origin
 
-- **Status:** Proposed (Marek approval required before any schema, API, or deploy work)
+- **Status:** Accepted (merged on `main` as [#58](https://github.com/mkrejp/fastmcp-rag-timer/pull/58))
 - **Date:** 2026-11-22
+- **Policy update:** 2026-12-03 (copyrighted works allowed when source and attribution are complete; see §2.2)
 - **Deciders:** Marek
-- **Policy approved:** 2026-11-22 (shared provenance block on every used document and image; same snake_case field names in RAG and the media server)
-- **Scope of this PR:** this Markdown file only. No application code, no migrations, no Railway changes, no secrets.
-- **Follow-up agents** start only after Marek’s word on this ADR. ControlApps merges after TesterVerifier GO and Marek’s word. Do not merge this PR from an agent.
+- **Policy approved:** 2026-11-22 (shared provenance block on every used document and image; same snake_case field names in RAG and the media server); hosting rules amended 2026-12-03 as in §2.2
 
 ## 1. Decision summary
 
@@ -47,23 +46,40 @@ Every document used (books, magazines, scans, texts, images) carries provenance 
 | `publication_year` | When known |
 | `author_death_year` | When known (EU 70y PD) |
 | `pd_status` | `pd_eu` \| `pd_us` \| `pd_both` \| `not_pd` \| `unknown` |
-| `quote` | Required when hosting is refused and a short copyrighted excerpt is kept in RAG text |
+| `quote` | Short **text** snippet when copyrighted prose is indexed in RAG (not image bytes). Source and rights must still be stated in provenance; snippets only — not a substitute for `attribution_text` on images |
 | `permission_evidence_url` | Required when `license_id=Permission` |
 
 ### 2.2 Hosting vs link-only
 
+**2026-12-03 policy (Marek):** copyrighted texts, images, and other materials **may** be used when **copyright and source are always stated**.
+
+**Texts:** short snippets only (`quote` in RAG, not full reproduction).
+
+**Images:** every hosted binary requires non-empty `attribution_text`, rights holder (`author` when known), `source_url`, and `license_id` (including `Copyright` when that is the accurate label).
+
+**Missing attribution or `source_url` stays fail-closed** (`license_status=restricted`; link-only).
+
+**`Permission` without `permission_evidence_url` stays non-hostable.**
+
 | Host binaries (original + thumb + large) | Do **not** host binaries (`license_status=restricted`; link `source_url` only) |
 | --- | --- |
 | `PD` with `pd_status` in `{pd_eu, pd_both}` (EU 70y) | `NC` / `ND` variants (not in `license_id` enum — map to `Copyright` + `restricted`) |
-| `CC0-1.0`, `CC-BY-4.0`, `CC-BY-SA-4.0` | `Copyright`, `Unknown` |
-| `Own` | `PD` that is `pd_us` only (`pd_status=pd_us`) |
-| `Permission` **with** `permission_evidence_url` | `Permission` without evidence |
+| `CC0-1.0`, `CC-BY-4.0`, `CC-BY-SA-4.0` | `PD` that is `pd_us` only (`pd_status=pd_us`) |
+| `Own` | `Permission` **without** `permission_evidence_url` |
+| `Permission` **with** `permission_evidence_url` | Any record **missing** required attribution (`attribution_text`, `source_url`, and `license_id`; plus `author` when the source names a creator) |
+| `Copyright`, `Unknown`, or other `license_id` **when** the full attribution block above is present | Same record **without** that block (fail-closed) |
 
 **Kramerius `licence=public` is an access flag, not a licence.** Map it to `license_id=Unknown` (or a documented source note) until a real SPDX/PD decision exists. Do not treat it as `PD` or `CC0-1.0`.
 
 **Takedown:** set `license_status=takedown`, hide all sizes, **archive, never delete**, append an audit log row. Same for `quarantine`.
 
-**API rule:** every image JSON includes `attribution_text`. Binary responses for `quarantine` / `takedown` / `restricted` / `license_id` in `{Copyright, Unknown}` are refused (404 to anonymous clients; 403 to operators who are not in the takedown-audit role). Metadata may still describe why.
+**API rule (approved):** every image JSON includes `attribution_text`. Binary responses for `quarantine` / `takedown` / `restricted`, or for assets that fail the attribution block above, are refused (404 to anonymous clients; 403 to operators who are not in the takedown-audit role). Metadata may still describe why.
+
+**`license_id=Copyright` or `Unknown` does not by itself forbid hosting** when attribution is complete.
+
+**Implementation gap (rag-timer today):** `rag/image_visibility.py` `image_binary_serving_allowed()` still treats `license_id` in `{Copyright, Unknown}` as non-hostable and `GET /images/{doc_id}/{image_id}` returns **403** regardless of attribution ([#90](https://github.com/mkrejp/fastmcp-rag-timer/pull/90) left that gate unchanged).
+
+Align code with §2.2 in a follow-up; until then, operator docs describe the **approved** rule above, not the binary 403 behaviour.
 
 ### 2.3 Status namespaces (must not clash)
 
@@ -249,7 +265,8 @@ FotoImporter / researchers / Kramerius / Commons
         │  provenance filled (TASL / PD years / permission URL)
         ▼
    licence check (RAGloader + TesterVerifier)
-        │  refuse NC/ND/Copyright/Unknown/PD-US-only for hosting
+        │  refuse NC/ND, PD-US-only, Permission without evidence;
+        │  refuse missing attribution/source; allow Copyright when attributed
         ▼
    MEDIA SERVICE  (canonical binaries + provenance + audit)
         │  original + thumb + large written; sha256 index
@@ -449,7 +466,7 @@ Derivatives **inherit** the full provenance block from the original except `modi
 - **TASL** travels on every size: `attribution_text` is identical for thumb, large, and JSON.
 - **CC BY** (not SA) still requires attribution on every size; licence stays `CC-BY-4.0`.
 - **CC0 / PD:** attribution is still shown when `attribution_text` is non-empty (policy: always return the field; it may be `"Public domain"`).
-- Do not generate derivatives for `restricted` / `Copyright` / `Unknown` even if someone POSTs bytes.
+- Do not generate derivatives for `restricted` or for records that fail the §2.2 attribution block, even if someone POSTs bytes. **`Copyright` / `Unknown` with complete attribution may have derivatives** under the 2026-12-03 policy.
 
 ### 5.3 When they are generated
 
@@ -527,7 +544,7 @@ Input (read-only on rag-timer volume or a copied manifest; **delete nothing**):
 For each file:
 
 1. Hash bytes; skip if already in media with ready derivatives.
-2. Build provenance from parent `DocumentMeta.extra` if any; else `license_id=Unknown`, `license_status=restricted`, **do not publish binaries** (still store original in quarantine/intake for operator completion — open question Q4).
+2. Build provenance from parent `DocumentMeta.extra` if any; else `license_id=Unknown`, `license_status=restricted`, **do not publish binaries** until the §2.2 attribution block is filled (still store original in quarantine/intake for operator completion — open question Q4).
 3. Inherit parent provenance onto extracted images and figure clips (§6.4).
 4. Generate thumb+large when hosting is allowed; else metadata-only.
 5. Write a mapping file `rag_doc_id, rag_image_id, sha256, media_asset_id` for the RAG follow-up agent to `set_payload`.
@@ -545,7 +562,7 @@ A single `license_status` gates **original, thumb, large, and every `recipe_vers
 ### 6.1 Target flow (happy path, hosted photo)
 
 1. **Intake:** operator/FotoImporter gathers bytes + provenance (TASL for Commons).
-2. **Licence check:** map local `licence` / Kramerius public → `license_id` + `pd_status`. If not hostable → media metadata `restricted`, RAG text may keep `quote` + `source_url`, **no** binaries.
+2. **Licence check:** map local `licence` / Kramerius public → `license_id` + `pd_status`. If not hostable (§2.2) → media metadata `restricted`, RAG text may keep a short `quote` + `source_url`, **no** binaries. If hostable including attributed `Copyright`, proceed to binaries.
 3. **POST media `/v1/assets`:** original stored, **sync thumb+large**, `license_status` at least `metadata_complete` (or `intake` until humans fill years).
 4. **RAG ingest:** RAGloader uploads the **document** (PDF/md) via existing
    `/upload` **after** media returns IDs for each image. New ingest fields
