@@ -289,8 +289,8 @@ def _run_job(job: dict[str, Any]) -> dict[str, Any]:
         import rag.figure_index as figure_index
         import rag.ingest as ingest_mod
 
-        ingest_mod.get_ingest_embeddings = _fake  # type: ignore[method-assign]
-        figure_index.get_ingest_embeddings = _fake  # type: ignore[method-assign]
+        setattr(ingest_mod, "get_ingest_embeddings", _fake)
+        setattr(figure_index, "get_ingest_embeddings", _fake)
     from rag.ingest import ingest_job_inline
 
     return ingest_job_inline(job)

@@ -25,6 +25,6 @@ def open_pymupdf(source: PdfSource) -> Any:
         raise RuntimeError(
             "PyMuPDF (pymupdf) is required for PDF image extraction"
         ) from exc
-    if is_pdf_bytes(source):
+    if isinstance(source, (bytes, bytearray, memoryview)):
         return fitz.open(stream=bytes(source), filetype="pdf")
     return fitz.open(str(source))

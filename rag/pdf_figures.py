@@ -148,8 +148,12 @@ def collect_raw_placements(
     tile merging can run before the figure size threshold is applied. Prefer a
     filesystem path so the PDF is not copied into RAM.
     """
-    apply_min = min_area_ratio is not None
-    min_ratio = float(min_area_ratio) if apply_min else resolve_figure_min_area_ratio()
+    if min_area_ratio is None:
+        apply_min = False
+        min_ratio = resolve_figure_min_area_ratio()
+    else:
+        apply_min = True
+        min_ratio = float(min_area_ratio)
     doc = open_pymupdf(pdf)
     placements: list[RawPlacement] = []
     try:

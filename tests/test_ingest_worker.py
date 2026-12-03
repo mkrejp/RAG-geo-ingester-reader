@@ -266,20 +266,19 @@ def test_upload_pdf_and_upload_use_ingest_path(
     fake_embed: Callable[[str], list[float]],
 ) -> None:
     """Multipart uploads ingest from a disk path, not ``file.read()`` bytes."""
+    from rag.ingest import ingest_path as real_ingest_path
+
     seen: dict[str, int] = {"path": 0}
-    real = None
 
     def _wrap(*args: Any, **kwargs: Any) -> Any:
         """Count path-based ingest calls."""
         seen["path"] += 1
-        assert kwargs.get("path") is not None or (len(args) >= 1)
-        return real(*args, **kwargs)
+        assert kwargs.get("path") is not None
+        return real_ingest_path(*args, **kwargs)
 
     with patched_embeddings(fake_embed):
         from rag.app import create_app
-        from rag.routes import ingest_path as routes_ingest_path
 
-        real = routes_ingest_path
         with patch("rag.routes.ingest_path", side_effect=_wrap):
             app = create_app(str(rag_root), accnt_data_root=str(accnt_root))
             with TestClient(app, headers=AUTH_HEADERS) as client:
