@@ -40,12 +40,12 @@ def test_ingester_dockerfile_copies_qdrant_v120_and_ldd_check() -> None:
 
 
 def test_docker_ci_builds_ingester_image() -> None:
-    """Docker CI builds Dockerfile.ingester without pushing."""
-    text = (ROOT / ".github" / "workflows" / "docker-image.yml").read_text(
+    """Monorepo CI builds Dockerfile.ingester (from services/rag) without pushing."""
+    text = (ROOT.parents[1] / ".github" / "workflows" / "ci.yml").read_text(
         encoding="utf-8"
     )
-    assert "file: ./Dockerfile.ingester" in text
-    assert "build-ingester" in text
+    assert "Dockerfile.ingester" in text
+    assert "context: services/rag" in text
     assert "push: false" in text
 
 
