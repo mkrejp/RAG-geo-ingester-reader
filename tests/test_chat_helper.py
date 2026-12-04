@@ -23,6 +23,7 @@ from rag.gateway_chat import (
 )
 from rag.node_info import is_http_write_request
 from rag.novita_rerank import NOVITA_BILLING, rerank_configured
+from rag.rerank_client import PRIVATE_RERANK_MODEL, reset_breaker
 from tests.conftest import AUTH_HEADERS, patched_embeddings
 from tests.test_mcp_search import _call_tool, _initialize
 
@@ -42,8 +43,12 @@ def _scrub_live_keys(monkeypatch: MonkeyPatch) -> None:
         "CHAT_HELPER_RERANK",
         "CHAT_HELPER_DAILY_CHAT_CALLS",
         "CHAT_HELPER_DAILY_RERANK_CALLS",
+        "RERANK_BASE_URL",
+        "RERANK_API_KEY",
+        "RERANK_PROVIDER",
     ):
         monkeypatch.delenv(name, raising=False)
+    reset_breaker()
 
 
 @pytest.fixture()
@@ -93,8 +98,9 @@ def test_health_reports_prepaid_novita_helper(client: TestClient) -> None:
     assert response.status_code == 200
     helper = response.json()["chat_helper"]
     assert helper["novita_billing"] == NOVITA_BILLING
-    assert helper["rerank"]["model"] == "baai/bge-reranker-v2-m3"
+    assert helper["rerank"]["model"] == PRIVATE_RERANK_MODEL
     assert helper["rerank"]["configured"] is False
+    assert "railway.internal" not in json.dumps(helper)
     assert helper["chat"]["model"] == "vmc/cheap"
     assert helper["chat"]["configured"] is False
     assert helper["chat"]["enabled"] is False
@@ -175,7 +181,8 @@ def test_chat_helper_chat_off_by_default(
 def test_chat_helper_reranks_best_fit(
     client: TestClient, monkeypatch: MonkeyPatch
 ) -> None:
-    """Prepaid Novita rerank scores documents by content, not vector order."""
+    """Explicit Novita opt-in still scores documents by content."""
+    monkeypatch.setenv("RERANK_PROVIDER", "novita")
     monkeypatch.setenv("NOVITA_API_KEY", "prepaid-test-key")
 
     def _rerank_by_prague(url: str, json: dict[str, Any], **_kwargs: object) -> Mock:
@@ -524,7 +531,8 @@ def test_chat_helper_recovers_truncated_gateway_json(
 
 
 def test_chat_helper_skips_budget(client: TestClient, monkeypatch: MonkeyPatch) -> None:
-    """Daily rerank cap returns skipped_budget and makes no HTTP call."""
+    """Daily Novita cap returns skipped_budget and makes no HTTP call."""
+    monkeypatch.setenv("RERANK_PROVIDER", "novita")
     monkeypatch.setenv("NOVITA_API_KEY", "prepaid-test-key")
     monkeypatch.setenv("CHAT_HELPER_DAILY_RERANK_CALLS", "0")
     _ingest(client, "prague.txt", b"Prague Art Nouveau timer facade on the square.")
@@ -541,7 +549,8 @@ def test_chat_helper_skips_budget(client: TestClient, monkeypatch: MonkeyPatch) 
 def test_chat_helper_rerank_failure_keeps_hits(
     client: TestClient, monkeypatch: MonkeyPatch
 ) -> None:
-    """A rerank 500 keeps vector hits and does not call Gateway."""
+    """A Novita rerank 500 keeps vector hits and does not call Gateway."""
+    monkeypatch.setenv("RERANK_PROVIDER", "novita")
     monkeypatch.setenv("NOVITA_API_KEY", "prepaid-test-key")
     _ingest(client, "prague.txt", b"Prague Art Nouveau timer facade on the square.")
     response = Mock()
@@ -634,3 +643,127 @@ def test_health_stays_up_during_slow_helper(
     assert json.loads(text)["status"] == "ok"
     assert health_ms, "health probe did not run"
     assert health_ms[0] < 400
+
+
+PRIVATE_BASE = "http://bge-reranker.railway.internal:8080"
+
+
+def _private_ok(url: str, json: dict[str, Any], **kwargs: Any) -> Mock:
+    """Fake private reranker: Prague documents first."""
+    assert url == f"{PRIVATE_BASE}/rerank"
+    assert "Authorization" not in kwargs["headers"]
+    assert "model" not in json
+    documents = list(json["documents"])
+    ranked = sorted(
+        enumerate(documents),
+        key=lambda item: (0 if "Prague" in str(item[1]) else 1, item[0]),
+    )
+    response = Mock()
+    response.status_code = 200
+    response.json = Mock(
+        return_value={
+            "results": [
+                {"index": index, "relevance_score": 0.9 - rank * 0.1}
+                for rank, (index, _text) in enumerate(ranked)
+            ]
+        }
+    )
+    return response
+
+
+def test_chat_helper_private_rerank_applied(
+    client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    """RERANK_BASE_URL routes rerank to the private service without a key."""
+    monkeypatch.setenv("RERANK_BASE_URL", PRIVATE_BASE + "/")
+    monkeypatch.setenv("BGE_M3_NOVITA_API_KEY", "must-not-be-used")
+    _ingest(client, "first.txt", b"Alpha railway volume mounts at /data.")
+    _ingest(client, "second.txt", b"Beta Prague Art Nouveau timer facade.")
+    with patch("rag.rerank_client.requests.post", side_effect=_private_ok) as posted:
+        body = _helper(client, {"query": "Prague Art Nouveau", "limit": 2})
+    assert body["rerank"]["status"] == "applied"
+    assert body["rerank"]["model"] == PRIVATE_RERANK_MODEL
+    assert "Prague" in body["hits"][0]["content"]
+    posted.assert_called_once()
+    sent = posted.call_args.kwargs["json"]
+    assert sent["top_n"] == len(sent["documents"])
+
+
+def test_chat_helper_private_cold_start_falls_back(
+    client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    """503s while the reranker wakes keep vector hits, no MCP error."""
+    monkeypatch.setenv("RERANK_BASE_URL", PRIVATE_BASE)
+    monkeypatch.setattr("rag.rerank_client._sleep", lambda _s: None)
+    _ingest(client, "prague.txt", b"Prague Art Nouveau timer facade on the square.")
+    waking = Mock()
+    waking.status_code = 503
+    with patch("rag.rerank_client.requests.post", return_value=waking) as posted:
+        body = _helper(client, {"query": "Prague timer"})
+        assert posted.call_count == 3
+        second = _helper(client, {"query": "Prague timer"}, call_id=3)
+        assert posted.call_count == 3
+    assert body["status"] == "ok"
+    assert body["hits"]
+    assert body["rerank"]["status"] == "cold_start_fallback"
+    assert second["rerank"]["status"] == "circuit_open"
+    assert second["hits"]
+
+
+def test_resolve_include_figures_defaults() -> None:
+    """Figures default off for chat summaries, on otherwise; explicit wins."""
+    from rag.chat_helper import resolve_include_figures
+
+    assert resolve_include_figures(None, use_chat=True) is False
+    assert resolve_include_figures(None, use_chat=False) is True
+    assert resolve_include_figures(True, use_chat=True) is True
+    assert resolve_include_figures(False, use_chat=False) is False
+
+
+def test_run_chat_helper_chat_excludes_figures_by_default() -> None:
+    """use_chat without include_figures retrieves without pdf_figure chunks."""
+    from rag import chat_helper
+
+    captured: dict[str, Any] = {}
+
+    def _fake_retrieve(*_args: object, **kwargs: Any) -> list[dict[str, Any]]:
+        """Record the figure flag and return nothing."""
+        captured.setdefault("calls", []).append(kwargs["include_figures"])
+        return []
+
+    with (
+        patch.object(chat_helper, "_retrieve_hits", side_effect=_fake_retrieve),
+        patch.object(chat_helper, "_run_chat", return_value=({}, "disabled")),
+    ):
+        chat_helper.run_chat_helper(Mock(), Mock(), query="q", use_chat=True)
+        chat_helper.run_chat_helper(
+            Mock(), Mock(), query="q", use_chat=True, include_figures=True
+        )
+        chat_helper.run_chat_helper(Mock(), Mock(), query="q", use_chat=False)
+    assert captured["calls"] == [False, True, True]
+
+
+def test_rerank_budget_reserves_chat_time() -> None:
+    """With chat on, rerank gets at most deadline minus chat reserve."""
+    from rag import chat_helper
+
+    budgets: list[float | None] = []
+
+    def _fake_rerank(_q: str, _docs: list[str], **kwargs: Any) -> Any:
+        """Record the budget and decline."""
+        budgets.append(kwargs.get("budget_seconds"))
+        return Mock(status="disabled", results=[])
+
+    hit = {"content": "Prague", "doc_id": "d"}
+    with (
+        patch.object(chat_helper, "_retrieve_hits", return_value=[hit]),
+        patch.object(chat_helper, "rerank", side_effect=_fake_rerank),
+        patch.object(chat_helper, "_run_chat", return_value=({}, "disabled")),
+    ):
+        chat_helper.run_chat_helper(Mock(), Mock(), query="q", use_chat=True)
+        chat_helper.run_chat_helper(Mock(), Mock(), query="q", use_chat=False)
+    limit_with_chat = (
+        chat_helper.OVERALL_DEADLINE_SECONDS - chat_helper.CHAT_MIN_REMAINING_SECONDS
+    )
+    assert budgets[0] is not None and budgets[0] <= limit_with_chat
+    assert budgets[1] is not None and budgets[1] > limit_with_chat

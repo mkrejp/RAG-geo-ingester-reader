@@ -259,3 +259,67 @@ def test_build_document_context_includes_versions_and_locality(
     assert context["locality_links"]["returned"] == 1
     assert context["locality_links"]["links"][0]["obec_id"] == "554782"
     assert [item["chunk_index"] for item in context["neighbor_chunks"]] == [0, 2]
+
+
+def test_search_catalog_cache_invalidates_on_release_refresh(
+    storage: RagStorage,
+) -> None:
+    """A new release_id in release.json drops lazily cached catalog fields."""
+    import json as _json
+
+    from rag.search_context import _CATALOG_ENRICH_CACHE
+
+    doc_id = "d1d1d1d1-0000-4000-8000-000000000001"
+    storage.write_processed(
+        doc_id=doc_id,
+        filename="vila.md",
+        mime="text/markdown",
+        sha256="vila-sha-1",
+        fulltext="# Vila Tugendhat\nFunkcionalismus.",
+        chunks=[{"index": 0, "text": "Vila Tugendhat", "page": 0}],
+    )
+    stripped = [
+        {k: v for k, v in entry.items() if k not in {"title", "tags", "aliases"}}
+        for entry in storage.list_documents()
+    ]
+    storage._write_index(stripped)
+    release_path = storage.root / "release.json"
+    release_path.write_text(_json.dumps({"release_id": "r1"}), encoding="utf-8")
+
+    hits = search_catalog(storage, query="tugendhat", limit=10)
+    assert [hit["title"] for hit in hits] == ["Vila Tugendhat"]
+    assert (str(storage.root), "r1", doc_id) in _CATALOG_ENRICH_CACHE
+
+    # Release refresh rewrites the document title on disk.
+    storage.write_processed(
+        doc_id=doc_id,
+        filename="vila.md",
+        mime="text/markdown",
+        sha256="vila-sha-2",
+        fulltext="# Vila Stiassni\nFunkcionalismus.",
+        chunks=[{"index": 0, "text": "Vila Stiassni", "page": 0}],
+    )
+    storage._write_index(
+        [
+            {k: v for k, v in entry.items() if k not in {"title", "tags", "aliases"}}
+            for entry in storage.list_documents()
+        ]
+    )
+    # Same release: the cached (old) title still answers.
+    assert search_catalog(storage, query="stiassni", limit=10) == []
+
+    release_path.write_text(_json.dumps({"release_id": "r2"}), encoding="utf-8")
+    hits = search_catalog(storage, query="stiassni", limit=10)
+    assert [hit["title"] for hit in hits] == ["Vila Stiassni"]
+    assert (str(storage.root), "r1", doc_id) not in _CATALOG_ENRICH_CACHE
+    assert search_catalog(storage, query="tugendhat", limit=10) == []
+
+
+def test_current_release_id_reads_release_json(storage: RagStorage) -> None:
+    """current_release_id is None without release.json and tolerates junk."""
+    assert storage.current_release_id() is None
+    path = storage.root / "release.json"
+    path.write_text("not json", encoding="utf-8")
+    assert storage.current_release_id() is None
+    path.write_text('{"release_id": " rel-42 "}', encoding="utf-8")
+    assert storage.current_release_id() == "rel-42"

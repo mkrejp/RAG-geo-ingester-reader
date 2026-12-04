@@ -55,8 +55,9 @@ _CZECH_POSSESSIVE_SUFFIXES = (
 )
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 # Process-local lazy fill of missing index title/tags/aliases.
-# Never rewrite index.json on a reader.
-_CATALOG_ENRICH_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+# Never rewrite index.json on a reader. Keyed by (root, release_id, doc_id)
+# so a release refresh (new ``release.json``) never serves stale fields.
+_CATALOG_ENRICH_CACHE: dict[tuple[str, str, str], dict[str, Any]] = {}
 _LIFECYCLE_EXTRA_KEYS = (
     "doc_status",
     "superseded_by",
@@ -504,8 +505,23 @@ def _search_field_missing(entry: Mapping[str, Any], key: str) -> bool:
     return False
 
 
+def _catalog_cache_release(storage: RagStorage) -> str:
+    """Return the cache release tag and drop entries from older releases."""
+    root = str(storage.root)
+    release = storage.current_release_id() or ""
+    stale = [
+        key for key in _CATALOG_ENRICH_CACHE if key[0] == root and key[1] != release
+    ]
+    for key in stale:
+        _CATALOG_ENRICH_CACHE.pop(key, None)
+    return release
+
+
 def _enrich_catalog_entry(
-    storage: RagStorage, entry: Mapping[str, Any]
+    storage: RagStorage,
+    entry: Mapping[str, Any],
+    *,
+    release_id: str | None = None,
 ) -> dict[str, Any]:
     """Fill missing title/tags/aliases from ``meta.json`` once per process.
 
@@ -521,7 +537,10 @@ def _enrich_catalog_entry(
         for key in missing:
             merged[key] = [] if key != "title" else ""
         return merged
-    cache_key = (str(storage.root), doc_id)
+    release = (
+        release_id if release_id is not None else storage.current_release_id() or ""
+    )
+    cache_key = (str(storage.root), release, doc_id)
     cached = _CATALOG_ENRICH_CACHE.get(cache_key)
     if cached is None:
         cached = _search_fields_from_meta(storage.read_meta(doc_id))
@@ -579,8 +598,9 @@ def search_catalog(
             for entry in storage.list_documents()[:limit_n]
         ]
     hits: list[dict[str, Any]] = []
+    release = _catalog_cache_release(storage)
     for entry in storage.list_documents():
-        enriched = _enrich_catalog_entry(storage, entry)
+        enriched = _enrich_catalog_entry(storage, entry, release_id=release)
         if catalog_entry_matches(enriched, needle):
             hits.append(_compact_catalog_entry(enriched))
         if len(hits) >= limit_n:

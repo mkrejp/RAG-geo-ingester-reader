@@ -1,10 +1,11 @@
-"""Reader chat helper: retrieve, prepaid Novita rerank, optional Gateway chat.
+"""Reader chat helper: retrieve, private BGE rerank, optional Gateway chat.
 
 Pipeline:
 
 1. BGE-M3 query embed (Novita prepaid or FastEmbed) + Qdrant retrieve.
-2. Optional ``baai/bge-reranker-v2-m3`` on the same prepaid Novita balance
-   to keep the best-fitting hits.
+2. Optional rerank on the private ``bge-reranker`` service
+   (``RERANK_BASE_URL``) with a cold-start-safe budget; falls back to
+   vector order on any failure. See ``rag.rerank_client``.
 3. Related RAG facts from leftover reranked neighbors (not supersession).
 4. Optional OpenAI-compatible chat via Vercel ``vmc/cheap`` (off by
    default). The model may only cite retrieved text and cannot reorder
@@ -34,12 +35,11 @@ from rag.gateway_chat import (
 )
 from rag.geo_index import document_geo_fallback
 from rag.logging_setup import get_logger
-from rag.novita_rerank import (
-    NOVITA_BILLING,
-    rerank_configured,
-    rerank_enabled,
+from rag.novita_rerank import NOVITA_BILLING
+from rag.rerank_client import (
+    STATUS_EMPTY,
+    rerank,
     rerank_status,
-    rerank_texts,
     resolve_rerank_model,
 )
 from rag.provenance_meta import build_image_delivery_urls
@@ -238,23 +238,21 @@ def _retrieve_hits(
 def _apply_rerank(
     query: str,
     hits: list[dict[str, Any]],
+    *,
+    budget_seconds: float | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    """Reorder hits with prepaid Novita BGE rerank when configured."""
+    """Reorder hits with the private reranker; keep vector order on failure.
+
+    Only the first ``MAX_RERANK_DOCUMENTS`` hits are sent; any tail keeps
+    its vector/RRF order after the reranked head.
+    """
     if not hits:
-        return hits, "skipped_empty"
-    if not rerank_enabled():
-        return hits, "disabled"
-    if not rerank_configured():
-        return hits, "skipped_no_key"
-    documents = [str(hit.get("content") or "")[:MAX_CONTENT_CHARS] for hit in hits]
-    try:
-        ranked = rerank_texts(query, documents, top_n=len(documents))
-    except RuntimeError as exc:
-        return hits, str(exc)
-    except Exception:  # noqa: BLE001 - keep vector order
-        return hits, "upstream_error"
-    if not ranked:
-        return hits, "empty_response"
+        return hits, STATUS_EMPTY
+    documents = [str(hit.get("content") or "") for hit in hits]
+    outcome = rerank(query, documents, budget_seconds=budget_seconds)
+    if outcome.status != "applied":
+        return hits, outcome.status
+    ranked = outcome.results
     ordered: list[dict[str, Any]] = []
     used: set[int] = set()
     for item in ranked:
@@ -403,6 +401,20 @@ def _run_chat(
     )
 
 
+def resolve_include_figures(include_figures: bool | None, *, use_chat: bool) -> bool:
+    """Default figures off for chat summaries unless explicitly requested."""
+    if include_figures is None:
+        return not use_chat
+    return bool(include_figures)
+
+
+def _rerank_budget(started: float, *, use_chat: bool) -> float:
+    """Seconds left for rerank, always reserving chat time when chat runs."""
+    elapsed = time.monotonic() - started
+    reserve = CHAT_MIN_REMAINING_SECONDS if use_chat else 0.0
+    return max(0.0, OVERALL_DEADLINE_SECONDS - elapsed - reserve)
+
+
 def run_chat_helper(
     storage: RagStorage,
     qdrant: QdrantClient,
@@ -412,7 +424,7 @@ def run_chat_helper(
     related_limit: int = DEFAULT_RELATED_LIMIT,
     obec_id: str = "",
     cast_obce: str = "",
-    include_figures: bool = True,
+    include_figures: bool | None = None,
     only_verified: bool = False,
     min_status: str = "",
     include_superseded: bool = False,
@@ -420,8 +432,15 @@ def run_chat_helper(
     use_chat: bool = False,
     collection_name: str = COLLECTION_NAME,
 ) -> dict[str, Any]:
-    """Run retrieve → optional prepaid rerank → optional Gateway chat."""
+    """Run retrieve → optional private rerank → optional Gateway chat.
+
+    ``include_figures`` defaults to ``False`` when ``use_chat`` is set and
+    the caller did not pass it (noisy ``pdf_figure`` OCR chunks otherwise
+    crowd the top hits and break brief summaries); otherwise ``True``.
+    An explicit ``True``/``False`` always wins.
+    """
     started = time.monotonic()
+    figures = resolve_include_figures(include_figures, use_chat=use_chat)
     trimmed = query.strip()[:MAX_QUERY_CHARS]
     limit_n = _clamp_int(limit, default=DEFAULT_LIMIT, minimum=1, maximum=MAX_LIMIT)
     related_n = _clamp_int(
@@ -458,7 +477,7 @@ def run_chat_helper(
         query=trimmed,
         collection_name=collection_name,
         fetch_limit=fetch_limit,
-        include_figures=include_figures,
+        include_figures=figures,
         only_verified=only_verified,
         min_status=min_status,
         obec_id=obec_id,
@@ -467,7 +486,11 @@ def run_chat_helper(
     )
     rerank_state = "disabled"
     if use_rerank:
-        hits, rerank_state = _apply_rerank(trimmed, hits)
+        hits, rerank_state = _apply_rerank(
+            trimmed,
+            hits,
+            budget_seconds=_rerank_budget(started, use_chat=use_chat),
+        )
     top_hits = [dict(hit) for hit in hits[:limit_n]]
     related = _related_facts(hits, limit=limit_n, related_limit=related_n)
     chat_body: dict[str, Any] = {

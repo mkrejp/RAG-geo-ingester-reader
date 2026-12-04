@@ -577,6 +577,26 @@ class RagStorage:
         """
         yield from self.list_documents(since=since)
 
+    def current_release_id(self) -> str | None:
+        """Return ``release_id`` from ``release.json`` under the root, if any.
+
+        Read-only and cheap (one small file). Used to key reader-side caches
+        so a release refresh invalidates them. Missing or invalid state
+        returns ``None``.
+        """
+        path = self.root / "release.json"
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        value = payload.get("release_id")
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
     def list_documents(self, since: str | None = None) -> list[dict[str, Any]]:
         """Return the document catalog from ``index.json``.
 

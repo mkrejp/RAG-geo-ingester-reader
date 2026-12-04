@@ -1136,7 +1136,7 @@ def register_mcp_tools(
         related_limit: int = 5,
         obec_id: str = "",
         cast_obce: str = "",
-        include_figures: bool = True,
+        include_figures: bool | None = None,
         only_verified: bool = False,
         min_status: str = "",
         include_superseded: bool = False,
@@ -1145,8 +1145,11 @@ def register_mcp_tools(
     ) -> str:
         """Intelligent RAG helper: retrieve, rerank, related facts.
 
-        Uses prepaid Novita ``baai/bge-m3`` query embeddings and optional
-        prepaid ``baai/bge-reranker-v2-m3``. Optional Vercel Gateway
+        Uses prepaid Novita ``baai/bge-m3`` query embeddings and the
+        optional private ``bge-reranker`` service (``RERANK_BASE_URL``),
+        falling back to vector order on cold start. ``include_figures``
+        defaults to false when ``use_chat`` is true and true otherwise;
+        pass it explicitly to override. Optional Vercel Gateway
         ``vmc/cheap`` phrasing is off unless ``use_chat`` and
         ``CHAT_HELPER_CHAT`` are both enabled. When chat runs, ``answer``
         is a short essay over the retrieved hits. Always returns JSON.
