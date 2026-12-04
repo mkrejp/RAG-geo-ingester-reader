@@ -1,0 +1,38 @@
+[project]
+name = "fastmcp-rag-timer"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "mcp[cli]<2",
+    "pypdf",
+    "pymupdf",
+    "pillow",
+    "pytesseract",
+    "qdrant-client>=1.12,<2",
+    "requests",
+    "python-multipart",
+    "itsdangerous",
+    "fastembed",
+]
+
+[tool.setuptools.packages.find]
+include = ["rag*"]
+exclude = ["deploy*", "static*", "tests*"]
+
+[tool.black]
+line-length = 88
+
+[tool.isort]
+profile = "black"
+line_length = 88
+known_first_party = ["rag", "tests"]
+
+[tool.flake8]
+max-line-length = 120
+
+[tool.pytest.ini_options]
+markers = [
+    "integration: tests that require optional system tools such as Tesseract",
+]
