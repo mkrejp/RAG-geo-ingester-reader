@@ -1,0 +1,64 @@
+# Demo pack: a neutral, invented topic used by engine tests and CI.
+# It must stay topic-free so engine code can be tested without a real pack.
+apiVersion: geokit/v1
+slug: demo
+title: { en: "Public fountains (demo)", cs: "Veřejné kašny (demo)" }
+description: { en: "Small invented pack for tests. Not real data." }
+languages: [en, cs]
+primary_language: en
+gazetteer: null
+
+entity_kinds:
+  - { id: fountain, label: { en: fountain, cs: kašna }, geometry: point, precision_target: building }
+  - { id: sculptor, label: { en: sculptor, cs: sochař }, geometry: none }
+
+entity_fields:
+  - { id: address, label: { en: address, cs: adresa } }
+  - { id: sculptor, label: { en: sculptor, cs: sochař }, type: person }
+  - { id: year, label: { en: year, cs: rok }, type: year }
+
+link_roles: [located_at, created_by, mentioned_in]
+
+collection_types:
+  - { id: walk, label: { en: walk, cs: procházka }, ordered: true, user_owned: true }
+
+inclusion_rules:
+  publish_to_map_when:
+    all:
+      - precision_in: [building, street]
+      - status_in: [verified, refined]
+      - min_confidence: 0.8
+      - terms_match: vocab/gate_terms.txt
+  alternatives:
+    licensed_photo:
+      enabled: false
+      when:
+        all:
+          - has_geo_refined: true
+          - has_licensed_image: true
+
+geo_sources_priority: [address_point, wikidata_p625, osm_building, manual]
+media_sources: [wikimedia_commons]
+
+vocab:
+  aliases: vocab/aliases.json
+  gate_terms: vocab/gate_terms.txt
+
+prompts:
+  answer_synthesis: prompts/answer_synthesis.md
+  figure_caption: prompts/figure_caption.md
+  entity_extract: prompts/entity_extract.md
+
+importers:
+  - { id: wikidata, kind: sparql, query: importers/wikidata_fountains.sparql, page_size: 200 }
+
+map:
+  center: [50.0, 15.0]
+  zoom: 7
+
+source_search:
+  period: [1800, 1950]
+  regions: [demo-region]
+  languages: [en]
+  subject_terms: [fountain, well]
+  connectors: [wikidata]

@@ -1,0 +1,4 @@
+# Terms that mark a document as in scope for the demo topic.
+fountain
+kašna
+well

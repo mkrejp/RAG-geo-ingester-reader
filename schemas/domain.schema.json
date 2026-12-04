@@ -1,0 +1,640 @@
+{
+  "$defs": {
+    "Alternative": {
+      "additionalProperties": false,
+      "description": "An extra, switchable way for an object to qualify for the map.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "when": {
+          "additionalProperties": true,
+          "title": "When",
+          "type": "object"
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "title": "Alternative",
+      "type": "object"
+    },
+    "CollectionType": {
+      "additionalProperties": false,
+      "description": "A kind of user collection (trail, route, literary walk, ...).",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "patternProperties": {
+                "^[a-z]{2,3}$": {
+                  "maxLength": 300,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "ordered": {
+          "default": true,
+          "title": "Ordered",
+          "type": "boolean"
+        },
+        "user_owned": {
+          "default": true,
+          "title": "User Owned",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "CollectionType",
+      "type": "object"
+    },
+    "EntityField": {
+      "additionalProperties": false,
+      "description": "A field the answer service reports for an entity.",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "patternProperties": {
+            "^[a-z]{2,3}$": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "title": "Label",
+          "type": "object"
+        },
+        "type": {
+          "default": "text",
+          "enum": [
+            "text",
+            "year",
+            "year_range",
+            "date",
+            "person",
+            "place",
+            "url"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "title": "EntityField",
+      "type": "object"
+    },
+    "EntityKind": {
+      "additionalProperties": false,
+      "description": "A kind of thing the topic is about (building, person, work, ...).",
+      "properties": {
+        "geometry": {
+          "default": "point",
+          "enum": [
+            "point",
+            "area",
+            "none"
+          ],
+          "title": "Geometry",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "patternProperties": {
+            "^[a-z]{2,3}$": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "title": "Label",
+          "type": "object"
+        },
+        "precision_target": {
+          "anyOf": [
+            {
+              "enum": [
+                "country",
+                "region",
+                "municipality",
+                "municipality_part",
+                "street",
+                "building",
+                "point"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precision Target"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "title": "EntityKind",
+      "type": "object"
+    },
+    "Importer": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "sparql",
+            "geojson",
+            "csv"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "page_size": {
+          "default": 500,
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Page Size",
+          "type": "integer"
+        },
+        "query": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Query",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "query"
+      ],
+      "title": "Importer",
+      "type": "object"
+    },
+    "InclusionRules": {
+      "additionalProperties": false,
+      "description": "Which objects reach the public map. See :mod:`geokit_core.pack.rules`.",
+      "properties": {
+        "alternatives": {
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,39}$": {
+              "$ref": "#/$defs/Alternative"
+            }
+          },
+          "title": "Alternatives",
+          "type": "object"
+        },
+        "publish_to_map_when": {
+          "additionalProperties": true,
+          "title": "Publish To Map When",
+          "type": "object"
+        }
+      },
+      "required": [
+        "publish_to_map_when"
+      ],
+      "title": "InclusionRules",
+      "type": "object"
+    },
+    "MapConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "center": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "maximum": 90,
+              "minimum": -90,
+              "type": "number"
+            },
+            {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            }
+          ],
+          "title": "Center",
+          "type": "array"
+        },
+        "styles": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Styles"
+        },
+        "zoom": {
+          "default": 7,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Zoom",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "center"
+      ],
+      "title": "MapConfig",
+      "type": "object"
+    },
+    "Prompts": {
+      "additionalProperties": false,
+      "properties": {
+        "answer_synthesis": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Answer Synthesis"
+        },
+        "entity_extract": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entity Extract"
+        },
+        "figure_caption": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Figure Caption"
+        },
+        "geo_refine": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Geo Refine"
+        }
+      },
+      "title": "Prompts",
+      "type": "object"
+    },
+    "Requires": {
+      "additionalProperties": false,
+      "properties": {
+        "geokit": {
+          "default": ">=0.1,<1",
+          "title": "Geokit",
+          "type": "string"
+        }
+      },
+      "title": "Requires",
+      "type": "object"
+    },
+    "SourceSearch": {
+      "additionalProperties": false,
+      "description": "Brief for the source-scout role: what to look for and where.",
+      "properties": {
+        "connectors": {
+          "items": {
+            "pattern": "^[a-z][a-z0-9_]{0,39}$",
+            "type": "string"
+          },
+          "title": "Connectors",
+          "type": "array"
+        },
+        "languages": {
+          "items": {
+            "pattern": "^[a-z]{2,3}$",
+            "type": "string"
+          },
+          "title": "Languages",
+          "type": "array"
+        },
+        "period": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Period"
+        },
+        "regions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Regions",
+          "type": "array"
+        },
+        "subject_terms": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Subject Terms",
+          "type": "array"
+        }
+      },
+      "title": "SourceSearch",
+      "type": "object"
+    },
+    "Vocab": {
+      "additionalProperties": false,
+      "properties": {
+        "aliases": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Aliases"
+        },
+        "gate_terms": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gate Terms"
+        },
+        "protected_entities": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Protected Entities"
+        }
+      },
+      "title": "Vocab",
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/mkrejp/rag-geo-ingester-reader/schemas/domain.schema.json",
+  "additionalProperties": false,
+  "description": "Top-level ``domain.yaml``.",
+  "properties": {
+    "apiVersion": {
+      "const": "geokit/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "collection_types": {
+      "items": {
+        "$ref": "#/$defs/CollectionType"
+      },
+      "title": "Collection Types",
+      "type": "array"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "patternProperties": {
+            "^[a-z]{2,3}$": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "entity_fields": {
+      "items": {
+        "$ref": "#/$defs/EntityField"
+      },
+      "title": "Entity Fields",
+      "type": "array"
+    },
+    "entity_kinds": {
+      "items": {
+        "$ref": "#/$defs/EntityKind"
+      },
+      "minItems": 1,
+      "title": "Entity Kinds",
+      "type": "array"
+    },
+    "gazetteer": {
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9-]+@\\d+$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Gazetteer"
+    },
+    "geo_sources_priority": {
+      "items": {
+        "pattern": "^[a-z][a-z0-9_]{0,39}$",
+        "type": "string"
+      },
+      "title": "Geo Sources Priority",
+      "type": "array"
+    },
+    "importers": {
+      "items": {
+        "$ref": "#/$defs/Importer"
+      },
+      "title": "Importers",
+      "type": "array"
+    },
+    "inclusion_rules": {
+      "$ref": "#/$defs/InclusionRules"
+    },
+    "languages": {
+      "items": {
+        "pattern": "^[a-z]{2,3}$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Languages",
+      "type": "array"
+    },
+    "link_roles": {
+      "items": {
+        "pattern": "^[a-z][a-z0-9_]{0,39}$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Link Roles",
+      "type": "array"
+    },
+    "map": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MapConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "media_sources": {
+      "items": {
+        "pattern": "^[a-z][a-z0-9_]{0,39}$",
+        "type": "string"
+      },
+      "title": "Media Sources",
+      "type": "array"
+    },
+    "primary_language": {
+      "pattern": "^[a-z]{2,3}$",
+      "title": "Primary Language",
+      "type": "string"
+    },
+    "prompts": {
+      "$ref": "#/$defs/Prompts"
+    },
+    "requires": {
+      "$ref": "#/$defs/Requires"
+    },
+    "slug": {
+      "pattern": "^[a-z][a-z0-9-]{1,39}$",
+      "title": "Slug",
+      "type": "string"
+    },
+    "source_search": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SourceSearch"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "title": {
+      "patternProperties": {
+        "^[a-z]{2,3}$": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "title": "Title",
+      "type": "object"
+    },
+    "vocab": {
+      "$ref": "#/$defs/Vocab"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "slug",
+    "title",
+    "languages",
+    "primary_language",
+    "entity_kinds",
+    "link_roles",
+    "inclusion_rules"
+  ],
+  "title": "GeoKit content pack manifest",
+  "type": "object"
+}
