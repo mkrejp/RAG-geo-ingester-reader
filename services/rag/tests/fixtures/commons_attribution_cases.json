@@ -1,0 +1,263 @@
+{
+  "_comment": "Shared Commons attribution cases. TrailsAssemblage tests/fixtures/commons_attribution_cases.json and fastmcp-rag-timer must stay byte-identical.",
+  "markdown": [
+    {
+      "id": "qa_wrapped_indented_licence",
+      "qa_wrapped": true,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Černošice, vila Anděla.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Černošice,_vila_Anděla.jpg\n- Autor / licence: User:ŠJů /\n  CC BY-SA 3.0\n",
+      "commons_file": "Černošice,_vila_Anděla.jpg",
+      "license": "CC BY-SA 3.0",
+      "author": "ŠJů",
+      "public": true
+    },
+    {
+      "id": "qa_wrapped_unindented_slash",
+      "qa_wrapped": true,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Vila Pernak.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Vila_Pernak.jpg\n- Autor / licence: cs:User:Pernak\n/ CC BY-SA 4.0\n",
+      "commons_file": "Vila_Pernak.jpg",
+      "license": "CC BY-SA 4.0",
+      "author": "Pernak",
+      "public": true
+    },
+    {
+      "id": "qa_wrapped_rejha_boilerplate_no_slash",
+      "qa_wrapped": true,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Kbelnice 2022-04 11.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Kbelnice_2022-04_11.jpg\n- Autor / licence: Miloslav Rejha, Národní památkový ústav, územní odborné\n  pracoviště v Josefově, fotodokumentace pro Památkový katalog (pamatkovykatalog.cz)\n  CC BY 4.0\n",
+      "commons_file": "Kbelnice_2022-04_11.jpg",
+      "license": "CC BY 4.0",
+      "author": "Miloslav Rejha, Národní památkový ústav, územní odborné pracoviště v Josefově…",
+      "public": true
+    },
+    {
+      "id": "qa_wrapped_comma_licence",
+      "qa_wrapped": true,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Praha dům u Vejvodů 1.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Praha_dům_u_Vejvodů_1.jpg\n- Autor / licence: VitVit,\n  CC BY-SA 4.0\n",
+      "commons_file": "Praha_dům_u_Vejvodů_1.jpg",
+      "license": "CC BY-SA 4.0",
+      "author": "VitVit",
+      "public": true
+    },
+    {
+      "id": "qa_wrapped_tab_indented",
+      "qa_wrapped": true,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Ossarium Kbelnice portál.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Ossarium_Kbelnice_portál.jpg\n- Autor / licence: [[User:M.Rejha|Miloslav Rejha]]\n\tCC BY-SA 4.0\n",
+      "commons_file": "Ossarium_Kbelnice_portál.jpg",
+      "license": "CC BY-SA 4.0",
+      "author": "Miloslav Rejha",
+      "public": true
+    },
+    {
+      "id": "qa_wrapped_ngo_credit",
+      "qa_wrapped": true,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Secesní vila Čechy.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Secesní_vila_Čechy.jpg\n- Autor / licence: Klub Za starou Prahu, spolek pro ochranu architektonického\n  dědictví – fotodokumentace secesních staveb v rámci projektu Secese v Čechách, 2019 (archiv)\n  / CC BY-SA 4.0\n",
+      "commons_file": "Secesní_vila_Čechy.jpg",
+      "license": "CC BY-SA 4.0",
+      "author": "Klub Za starou Prahu, spolek pro ochranu architektonického dědictví…",
+      "public": true
+    },
+    {
+      "id": "qa_wrapped_indented_bullet",
+      "qa_wrapped": true,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Pardubice, Východočeské divadlo Pardubice.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Pardubice,_Východočeské_divadlo_Pardubice.jpg\n- Autor / licence: Stanislav Dusík\n    - CC BY-SA 4.0\n",
+      "commons_file": "Pardubice,_Východočeské_divadlo_Pardubice.jpg",
+      "license": "CC BY-SA 4.0",
+      "author": "Stanislav Dusík",
+      "public": true
+    },
+    {
+      "id": "wrapped_licence_version",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Praha dům u Vejvodů 1.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Praha_dům_u_Vejvodů_1.jpg\n- Autor / licence: VitVit / CC BY-SA\n  4.0\n",
+      "commons_file": "Praha_dům_u_Vejvodů_1.jpg",
+      "license": "CC BY-SA 4.0",
+      "author": "VitVit",
+      "public": true
+    },
+    {
+      "id": "wrapped_empty_first_line",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Ossarium Kbelnice portál.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Ossarium_Kbelnice_portál.jpg\n- Autor / licence:\n  [[User:M.Rejha|Miloslav Rejha]] / CC BY-SA 4.0\n",
+      "commons_file": "Ossarium_Kbelnice_portál.jpg",
+      "license": "CC BY-SA 4.0",
+      "author": "Miloslav Rejha",
+      "public": true
+    },
+    {
+      "id": "single_line",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Saaz-Nr753-1257.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Saaz-Nr753-1257.jpg\n- Autor / licence: SchiDD / CC BY-SA 4.0\n",
+      "commons_file": "Saaz-Nr753-1257.jpg",
+      "license": "CC BY-SA 4.0",
+      "author": "SchiDD",
+      "public": true
+    },
+    {
+      "id": "bare_cc0",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Test File.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Test_File.jpg\n- Autor / licence: CC0\n",
+      "commons_file": "Test_File.jpg",
+      "license": "CC0",
+      "author": null,
+      "public": true
+    },
+    {
+      "id": "author_paren_licence",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Test File.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Test_File.jpg\n- Autor / licence: Jana Batelková (Public domain)\n",
+      "commons_file": "Test_File.jpg",
+      "license": "Public domain",
+      "author": "Jana Batelková",
+      "public": true
+    },
+    {
+      "id": "html_artist",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Kbelnice 2022-04 11.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Kbelnice_2022-04_11.jpg\n- Autor / licence: <a href=\"//commons.wikimedia.org/wiki/User:M.Rejha\" title=\"User:M.Rejha\">Miloslav Rejha</a> / CC BY 4.0\n",
+      "commons_file": "Kbelnice_2022-04_11.jpg",
+      "license": "CC BY 4.0",
+      "author": "Miloslav Rejha",
+      "public": true
+    },
+    {
+      "id": "url_in_author_no_slash_separator",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Test File.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Test_File.jpg\n- Autor / licence: Foto http://example.org/archiv CC BY 4.0\n",
+      "commons_file": "Test_File.jpg",
+      "license": "CC BY 4.0",
+      "author": "Foto http://example.org/archiv",
+      "public": true
+    },
+    {
+      "id": "no_licence_next_item_not_swallowed",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Test File.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Test_File.jpg\n- Autor / licence: User:ŠJů\n- Wikidata: Q12039406\n",
+      "commons_file": "Test_File.jpg",
+      "license": null,
+      "author": "ŠJů",
+      "public": false
+    },
+    {
+      "id": "no_licence_heading_not_swallowed",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Test File.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Test_File.jpg\n- Autor / licence: User:ŠJů\n## CC BY-SA 3.0 text\n",
+      "commons_file": "Test_File.jpg",
+      "license": null,
+      "author": "ŠJů",
+      "public": false
+    },
+    {
+      "id": "no_licence_blank_line_ends_block",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Test File.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Test_File.jpg\n- Autor / licence: User:ŠJů\n\nCC BY-SA 3.0\n",
+      "commons_file": "Test_File.jpg",
+      "license": null,
+      "author": "ŠJů",
+      "public": false
+    },
+    {
+      "id": "cswiki_noise_not_licence",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Test File.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Test_File.jpg\n- Autor / licence: Pernak\n\n## Shrnutí (cswiki)\nLicence textu na Wikipedii: CC BY-SA 3.0.\n",
+      "commons_file": "Test_File.jpg",
+      "license": null,
+      "author": "Pernak",
+      "public": false
+    },
+    {
+      "id": "copyright_hidden",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Test File.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Test_File.jpg\n- Autor / licence: Jan Novák / Copyright\n",
+      "commons_file": "Test_File.jpg",
+      "license": "Copyright",
+      "author": "Jan Novák",
+      "public": false
+    },
+    {
+      "id": "separate_lines",
+      "qa_wrapped": false,
+      "markdown": "# Stavba\n\n## Obrázek (atribuce, nenahráváno v této dávce)\n- Commons: Test File.jpg\n- URL: https://commons.wikimedia.org/wiki/File:Test_File.jpg\n- Autor: cs:User:Pernak\n- Licence: CC BY-SA 4.0.\n",
+      "commons_file": "Test_File.jpg",
+      "license": "CC BY-SA 4.0",
+      "author": "Pernak",
+      "public": true
+    }
+  ],
+  "author": [
+    {
+      "input": "User:ŠJů",
+      "author": "ŠJů"
+    },
+    {
+      "input": "cs:User:Pernak",
+      "author": "Pernak"
+    },
+    {
+      "input": "en:User:Jan Novák",
+      "author": "Jan Novák"
+    },
+    {
+      "input": ":cs:User:Pernak",
+      "author": "Pernak"
+    },
+    {
+      "input": "User:User:ŠJů",
+      "author": "ŠJů"
+    },
+    {
+      "input": "[[User:M.Rejha|Miloslav Rejha]]",
+      "author": "Miloslav Rejha"
+    },
+    {
+      "input": "[[:cs:User:Pernak]]",
+      "author": "Pernak"
+    },
+    {
+      "input": "[https://example.org Klub Za starou Prahu]",
+      "author": "Klub Za starou Prahu"
+    },
+    {
+      "input": "'''Jan''' ''Novák''",
+      "author": "Jan Novák"
+    },
+    {
+      "input": "{{Creator:Alfons Mucha}}Alfons Mucha",
+      "author": "Alfons Mucha"
+    },
+    {
+      "input": "<a href=\"//commons.wikimedia.org/wiki/User:M.Rejha\" title=\"User:M.Rejha\">Miloslav Rejha</a>",
+      "author": "Miloslav Rejha"
+    },
+    {
+      "input": "  Jan \t  Novák ,",
+      "author": "Jan Novák"
+    },
+    {
+      "input": "Klub Za starou Prahu, spolek pro ochranu architektonického dědictví – fotodokumentace secesních staveb v rámci projektu Secese v Čechách, 2019 (archiv)",
+      "author": "Klub Za starou Prahu, spolek pro ochranu architektonického dědictví…"
+    },
+    {
+      "input": "Miloslav Rejha, Národní památkový ústav, územní odborné pracoviště v Josefově, fotodokumentace pro Památkový katalog (pamatkovykatalog.cz)",
+      "author": "Miloslav Rejha, Národní památkový ústav, územní odborné pracoviště v Josefově…"
+    },
+    {
+      "input": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "author": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "input": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "author": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA…"
+    },
+    {
+      "input": "Ab CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+      "author": "Ab CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC…"
+    },
+    {
+      "input": "",
+      "author": null
+    },
+    {
+      "input": "User:",
+      "author": null
+    }
+  ]
+}

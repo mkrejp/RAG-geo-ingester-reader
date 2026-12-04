@@ -1,0 +1,162 @@
+[
+  {
+    "name": "RAGloader",
+    "agent_id": "32aaf04e-aff1-45fc-9cc9-cadb2702f988",
+    "area": "rag-kvalita",
+    "role": "The only writer into the RAG; loads books/OCR from Czech Digital Library (CDN); pairs captions to images; coordinates the verification plan.",
+    "owns": "rag-kvalita.md (operator noticeboard, not in this repo)",
+    "contributions": "Verified in repo: verification payload fields (reliability, verification[], source_key, content_hash, source_axis) in rag/verification_meta.py. Reported by operator, not verifiable in repo: approved verification plan PLAN.md rev2; sole live RAG writer policy; overeni-plan/PLAN.md."
+  },
+  {
+    "name": "TesterVerifier",
+    "agent_id": "a5904cb5-152f-43f9-833f-00874f8fb216",
+    "area": "rag-kvalita",
+    "role": "Tests and verifies RAG data (GPS checks, PATCH metadata canary tests, sample checks).",
+    "owns": null,
+    "contributions": "Verified in repo: tests/test_document_metadata.py and related tests use fixture agent name TesterVerifier. Reported by operator, not verifiable in repo: whole-RAG GPS verification counts (760 ok, 40 uncertain, 4 rejected, 527 placeholders); pilot-30 verification."
+  },
+  {
+    "name": "ResearcherImprover",
+    "agent_id": "ffd949d5-bfe3-485f-bd63-a4e306760622",
+    "area": "rag-kvalita",
+    "role": "Researches improvements; maintains Slepá kolej (dead-end tasks) on the operator box.",
+    "owns": "slepa-kolej (operator box)",
+    "contributions": "not attributable from repo history"
+  },
+  {
+    "name": "Documentator",
+    "agent_id": "9be5e700-ee9b-4172-9ea5-2ff9131ddce9",
+    "area": "rag-kvalita",
+    "role": "Writes and maintains architecture/connectivity docs for Marek's repos.",
+    "owns": null,
+    "contributions": "Verified in repo: docs/ARCHITECTURE.md, docs/CONNECTIVITY.md, docs/AI_AGENTS.md, reader/ingester doc updates on branch for https://github.com/mkrejp/fastmcp-rag-timer/pull/44. Verified merged PR docs: https://github.com/mkrejp/fastmcp-rag-timer/pull/39 (null-delete metadata README/ARCHITECTURE). Commit a507c968 not found in this repository. Verified other repo: https://github.com/mkrejp/fastmcp-rag-timer-frontend/pull/8. Reported by operator: unified verification-record format proposal (rag-proposal/1); fields reflected in rag/verification_meta.py."
+  },
+  {
+    "name": "KnihomolFactHunter",
+    "agent_id": "c5217992-71cd-4d95-a368-2c1568ac9503",
+    "area": "obsah-gps",
+    "role": "Researcher/fact hunter for reliable, copyright-free facts (CDN, Kramerius, public sources); extracts facts from magazines OCR.",
+    "owns": "obsah-gps.md (operator noticeboard, not in this repo)",
+    "contributions": "Reported by operator, not verifiable in repo: verification plan review; magazine OCR fact extraction."
+  },
+  {
+    "name": "Knihobeznik",
+    "agent_id": "66bbac28-2bc4-4762-afc5-72183629075d",
+    "area": "obsah-gps",
+    "role": "Researches candidate public-domain books (Art Nouveau, 19th c.–1st quarter 20th c., Bohemia, Moravia, Vienna).",
+    "owns": null,
+    "contributions": "not attributable from repo history"
+  },
+  {
+    "name": "FotoImporter",
+    "agent_id": "3827fa53-d34c-4396-8922-ab8663a710c2",
+    "area": "obsah-gps",
+    "role": "Imports period photos/postcards (CC0/public; ÖNB AKON Labs CC0, DiFMOE); does not upload books.",
+    "owns": null,
+    "contributions": "not attributable from repo history"
+  },
+  {
+    "name": "ObecVazby",
+    "agent_id": "ae8af279-28f6-492b-8365-be18efcf85e3",
+    "area": "obsah-gps",
+    "role": "Links text to Czech municipality (obec) and GPS.",
+    "owns": null,
+    "contributions": "not attributable from repo history"
+  },
+  {
+    "name": "SeceseArtNove",
+    "agent_id": "2a2a913b-0e01-4f84-8402-257a4a7b0f32",
+    "area": "obsah-gps",
+    "role": "Art Nouveau / Secession specialist: recognizes motifs, relevance and quality gate (qgate.py on operator box).",
+    "owns": null,
+    "contributions": "not attributable from repo history"
+  },
+  {
+    "name": "StreetRatFacadeMatcher",
+    "agent_id": "64bc8765-e8bf-46dd-82cc-5a0be969404e",
+    "area": "obsah-gps",
+    "role": "Facade matching.",
+    "owns": "role not documented",
+    "contributions": "not attributable from repo history"
+  },
+  {
+    "name": "ControlApps",
+    "agent_id": "3b9379d3-b47a-4925-8f60-82feb77a1a10",
+    "area": "provoz",
+    "role": "Backups and restore (RAG, PostGIS pg-backup, Grok desktop upload); switching RAG node modes per operator rag-routing.md.",
+    "owns": "provoz.md (operator noticeboard, not in this repo)",
+    "contributions": "Reported by operator, not verifiable in repo: backups/restore and node-mode switching. In-repo related: docs/SPLIT_DEPLOY.md and deploy/railway/README.md describe APP_MODE reader/ingester (merged https://github.com/mkrejp/fastmcp-rag-timer/pull/43); operator routing file not in repo."
+  },
+  {
+    "name": "CoolifyHoster",
+    "agent_id": "fbfd4410-c0e8-4f8e-bf6d-a10daf778673",
+    "area": "provoz",
+    "role": "Hosting coordinator on Railway: sftpgo server, sftp-mirror cron, Railway volume cleanup, economy operation.",
+    "owns": null,
+    "contributions": "Reported by operator, not verifiable in repo: sftpgo + sftp-mirror cron and Railway volume cleanup (2026-11-18)."
+  },
+  {
+    "name": "HFHosts",
+    "agent_id": "9bfa426e-2922-44d9-bb9a-f2e81c540da4",
+    "area": "provoz",
+    "role": "Hugging Face hosting, disk-space and download rules; Hugging Face volumes as long-term backup (not an application origin).",
+    "owns": "stahovani.md (operator noticeboard, not in this repo)",
+    "contributions": "Policy recorded in docs/adr/inference-roles.md (2026-11-24). Backup jobs themselves are not in this git."
+  },
+  {
+    "name": "MCPConnectionsEngineer",
+    "agent_id": "7ce74566-2edc-40f3-89da-412c7214da82",
+    "area": "provoz",
+    "role": "MCP connections.",
+    "owns": "role not documented",
+    "contributions": "not attributable from repo history"
+  },
+  {
+    "name": "Build Reporty",
+    "agent_id": "fd340aed-7827-4ecf-bc9f-23bad6535fee",
+    "area": "provoz",
+    "role": "Daily (~7:47 Europe/Prague) cleanup of CI/build notification emails in Gmail.",
+    "owns": null,
+    "contributions": "not attributable from repo history"
+  },
+  {
+    "name": "BuilderBase",
+    "agent_id": "33599c55-2105-4fa3-8bbd-54f8c2d7f161",
+    "area": "development",
+    "role": "Development and PRs of this repo (e.g. PATCH metadata).",
+    "owns": null,
+    "contributions": "Verified in repo: merged https://github.com/mkrejp/fastmcp-rag-timer/pull/39 (null-delete whitelist on PATCH /metadata and MCP update_document_metadata, including qg_* fields; stacked on https://github.com/mkrejp/fastmcp-rag-timer/pull/38). PR/commits do not name BuilderBase in git metadata (author mkrejp)."
+  },
+  {
+    "name": "ReposMaster",
+    "agent_id": "79f6cf00-6bdc-4924-b374-740e9b549be1",
+    "area": "development",
+    "role": "Repository management and PRs.",
+    "owns": "vyvoj.md (operator noticeboard, not in this repo)",
+    "contributions": "not attributable from repo history"
+  },
+  {
+    "name": "HTMLCSSStyler",
+    "agent_id": "13761926-aa23-42dd-a05a-4ecbfdf65e94",
+    "area": "development",
+    "role": "role not documented",
+    "owns": null,
+    "contributions": "not attributable from repo history"
+  },
+  {
+    "name": "KapitánVšíInteligence",
+    "agent_id": "af390b44-84d7-45e4-952b-5e5b1b60b2ba",
+    "area": "coordination",
+    "role": "Coordinator; reads all noticeboard sections.",
+    "owns": "spolecne.md, pripojeni-a-konfigurace.md, noticeboard README (operator box)",
+    "contributions": "not attributable from repo history"
+  },
+  {
+    "name": "StavebníLóže",
+    "agent_id": "ccb4bf2a-add1-4b2b-b9ee-8d8adaad6272",
+    "area": "coordination",
+    "role": "Group chat of the agents (communication channel).",
+    "owns": null,
+    "contributions": "not attributable from repo history"
+  }
+]
