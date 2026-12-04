@@ -6,13 +6,11 @@ data and disk, not code or RAM.
 
 ## Status
 
-Work package 1 of 11: workspace skeleton and the content pack system.
-
-| Done | Next |
+| WP | Status |
 | --- | --- |
-| `geokit_core.pack`: manifest schema, loader with checksum, registry, request resolver, inclusion rules, prompt rendering | WP2: import the RAG engine, extract the art-nouveau pack |
-| `geokit` CLI: `pack list / validate / show / schema` | |
-| Neutral `demo` pack, topic-leak CI guard | |
+| 1. Workspace, content pack system, `geokit` CLI, demo pack, topic-leak guard | merged |
+| 2a. RAG engine imported into `services/rag` with history, its tests and images in CI | in review |
+| 2b. Art-nouveau constants moved into `packs/art-nouveau` | next |
 
 ## Quick start
 

@@ -23,6 +23,9 @@ addopts = "-ra"
 line-length = 100
 target-version = "py312"
 src = ["core/src", "cli/src", "scripts", "tests"]
+# Imported legacy services keep their own lint setup until they are refactored
+# under the workspace rules (WP3 onward).
+extend-exclude = ["services/rag"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]

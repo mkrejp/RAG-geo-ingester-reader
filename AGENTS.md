@@ -18,7 +18,19 @@ data in `packs/<slug>/`, validated against `schemas/domain.schema.json`.
 | `packs/demo/` | Neutral test pack; keep it topic-free |
 | `schemas/` | Generated JSON Schema for `domain.yaml` (`geokit pack schema`) |
 | `scripts/check_topic_leak.py` | CI guard: no topic words in engine code |
-| `services/` | (coming) rag, worker, atlas, media |
+| `services/rag/` | RAG reader + ingester, imported from `fastmcp-rag-timer` with history (WP2a); own tests in CI |
+| `scripts/topic_leak_baseline.json` | Known topic words in legacy code per file; may only shrink |
+
+## Legacy import (until cutover)
+
+`fastmcp-rag-timer` still runs production. Until Marek freezes it, bring its new commits in with:
+
+```bash
+git fetch https://github.com/mkrejp/fastmcp-rag-timer main
+git subtree pull --prefix=services/rag https://github.com/mkrejp/fastmcp-rag-timer main
+```
+
+`services/rag` is excluded from root ruff until it is refactored; do not reformat it wholesale.
 
 ## Commands
 
