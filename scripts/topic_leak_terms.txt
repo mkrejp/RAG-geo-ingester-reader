@@ -1,0 +1,36 @@
+# Words that must never appear in engine code (core/, cli/, services/).
+# Topic knowledge belongs in packs/, gazetteers/ or instances/.
+# Matching ignores case and accents and uses word boundaries.
+# Pack slugs, pack gate terms and instance hostnames are added automatically.
+
+# Topics
+secese
+secesni
+secesse
+art nouveau
+art-nouveau
+artnouveau
+jugendstil
+baroko
+barokni
+barock
+literatura
+
+# Places
+praha
+prague
+brno
+brunn
+vinohrady
+vienna
+wien
+
+# Czech gazetteer specifics (live in gazetteers/cz-ruian)
+ruian
+obec
+obce
+cast_obce
+
+# Deployments
+animarium
+trail.animarium.ai

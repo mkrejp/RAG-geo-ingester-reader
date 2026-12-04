@@ -1,0 +1,32 @@
+# Virtual uv workspace root. Each member is its own installable package.
+[tool.uv.workspace]
+members = ["core", "cli"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "geokit-core",
+    "geokit-cli",
+]
+
+[tool.uv.sources]
+geokit-core = { workspace = true }
+geokit-cli = { workspace = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["core/src", "cli/src", "."]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["core/src", "cli/src", "scripts", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # Czech text in docstrings and data is intentional
+
+[tool.ruff.lint.isort]
+known-first-party = ["geokit_core", "geokit_cli"]

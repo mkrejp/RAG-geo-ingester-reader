@@ -1,0 +1,7 @@
+# Demo importer query: fountains with coordinates. Paged by the engine ({limit}/{offset}).
+SELECT ?item ?itemLabel ?coord WHERE {
+  ?item wdt:P31/wdt:P279* wd:Q483453 ;
+        wdt:P625 ?coord .
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+}
+LIMIT {limit} OFFSET {offset}

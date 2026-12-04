@@ -1,0 +1,9 @@
+# Recall regression set. The engine runs these against the reader and compares
+# to the recorded baseline; empty `expect` only checks that the query runs.
+queries:
+  - query: "fountain in the old town"
+    expect: { min_hits: 1, kinds: [fountain] }
+  - query: "who made the fountain"
+    expect: { min_hits: 1 }
+  - query: "kašna"
+    expect: {}

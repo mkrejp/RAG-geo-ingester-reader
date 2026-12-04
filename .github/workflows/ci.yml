@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install workspace
+        run: uv sync --all-packages
+
+      - name: Lint
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Tests
+        run: uv run pytest
+
+      - name: Manifest schema is up to date
+        run: uv run geokit pack schema --check
+
+      - name: Validate every pack
+        run: uv run geokit pack validate --all
+
+      - name: No topic words in engine code
+        run: uv run python scripts/check_topic_leak.py
