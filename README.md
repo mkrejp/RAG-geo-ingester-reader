@@ -9,7 +9,7 @@ data and disk, not code or RAM.
 | WP | Status |
 | --- | --- |
 | 1. Workspace, content pack system, `geokit` CLI, demo pack, topic-leak guard | merged |
-| 2a. RAG engine imported into `services/rag` with history, its tests and images in CI | in review |
+| 2a. RAG engine imported into `services/rag` with history, its tests and images in CI | merged (#2, 2026-12-04) |
 | 2b. Art-nouveau constants moved into `packs/art-nouveau` | next |
 
 ## Quick start
@@ -42,6 +42,16 @@ inclusion_rules:
       - status_in: [verified, refined]
       - min_confidence: 0.8
       - terms_match: vocab/gate_terms.txt
+```
+
+`services/rag/` is a subtree copy of [`fastmcp-rag-timer`](https://github.com/mkrejp/fastmcp-rag-timer) taken on 2026-12-04 (up to its #95). `fastmcp-rag-timer` still runs production, so later commits there (for example #97–#101: fleet pace, R2 rollback retention, Cloud agent env) are **not** in this repo until the next `git subtree pull` (command in `AGENTS.md`). Treat `services/rag/docs/` as a snapshot and prefer the docs in `fastmcp-rag-timer` for production behaviour. *Assumption:* based on the commit lists of both repos on 2026-12-10.
+
+```mermaid
+flowchart LR
+  core[core/ geokit_core<br/>pack schema, loader, rules] --> cli[cli/ geokit]
+  packs[packs/<slug>/<br/>data, vocab, prompts] --> core
+  rag[services/rag<br/>RAG reader + ingester<br/>subtree of fastmcp-rag-timer] --> core
+  leak[scripts/check_topic_leak.py<br/>CI guard] -.-> rag
 ```
 
 See `AGENTS.md` for the rules agents follow in this repo.
