@@ -40,6 +40,8 @@ GENERIC_SLUGS = {"demo"}
 
 @dataclass(frozen=True)
 class Hit:
+    """One topic word found in an engine file."""
+
     path: Path
     line: int
     term: str
@@ -47,6 +49,7 @@ class Hit:
 
 
 def fold(text: str) -> str:
+    """Normalize text for matching."""
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold()
 
@@ -59,6 +62,7 @@ def _read_terms(path: Path) -> list[str]:
 
 
 def collect_terms(root: Path) -> set[str]:
+    """Collect the topic terms to search for."""
     terms = set(_read_terms(root / "scripts" / "topic_leak_terms.txt"))
     packs = root / "packs"
     if packs.is_dir():
@@ -84,6 +88,7 @@ def _pattern(terms: Iterable[str]) -> re.Pattern[str]:
 
 
 def engine_files(root: Path) -> Iterator[Path]:
+    """List the engine files to scan."""
     for name in ENGINE_DIRS:
         base = root / name
         if not base.is_dir():
@@ -98,6 +103,7 @@ def engine_files(root: Path) -> Iterator[Path]:
 
 
 def scan(root: Path) -> list[Hit]:
+    """Return topic-word hits in the given files."""
     terms = collect_terms(root)
     if not terms:
         return []
@@ -114,6 +120,7 @@ def scan(root: Path) -> list[Hit]:
 
 
 def load_baseline(path: Path) -> dict[str, int]:
+    """Load the allowed per-file counts."""
     if not path.is_file():
         return {}
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -121,6 +128,7 @@ def load_baseline(path: Path) -> dict[str, int]:
 
 
 def count_by_file(hits: Iterable[Hit]) -> dict[str, int]:
+    """Count hits per file."""
     counts: dict[str, int] = {}
     for hit in hits:
         key = hit.path.as_posix()
@@ -146,6 +154,7 @@ def check(hits: list[Hit], baseline: Mapping[str, int]) -> tuple[list[Hit], list
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the guard; non-zero exit on new leaks."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument(

@@ -234,24 +234,29 @@ class Pack:
 
     @property
     def slug(self) -> str:
+        """Pack slug from the manifest."""
         return self.manifest.slug
 
     def path(self, rel: str) -> Path:
+        """Resolve a path relative to the pack directory."""
         target = _inside(self.root, rel)
         if target is None:
             raise ValueError(f"{rel!r} points outside the pack")
         return target
 
     def read_text(self, rel: str) -> str:
+        """Read a UTF-8 file from the pack."""
         return self.path(rel).read_text(encoding="utf-8")
 
     @cached_property
     def aliases(self) -> dict[str, list[str]]:
+        """Alias map from the pack vocabulary."""
         rel = self.manifest.vocab.aliases
         return json.loads(self.read_text(rel)) if rel else {}
 
     @cached_property
     def gate_terms(self) -> list[str]:
+        """Gate terms from the pack vocabulary."""
         rel = self.manifest.vocab.gate_terms
         return read_terms(self.path(rel)) if rel else []
 
@@ -260,10 +265,12 @@ class Pack:
         return read_terms(self.path(ref))
 
     def prompt_source(self, name: str) -> str | None:
+        """Raw template source of a named prompt."""
         rel = getattr(self.manifest.prompts, name)
         return self.read_text(rel) if rel else None
 
     def golden_queries(self) -> list[dict[str, Any]]:
+        """Golden queries for recall regression."""
         path = self.root / GOLDEN_FILE
         if not path.is_file():
             return []
