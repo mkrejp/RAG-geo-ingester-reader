@@ -31,6 +31,7 @@ def prompt_context(manifest: PackManifest, language: str | None = None) -> dict[
     lang = language or manifest.primary_language
 
     def text(localized: dict[str, str] | None, fallback: str = "") -> str:
+        """Load a prompt template and return its rendered text."""
         if not localized:
             return fallback
         return localized.get(lang) or localized.get(manifest.primary_language) or fallback

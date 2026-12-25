@@ -38,6 +38,7 @@ class PackRegistry:
         self._lock = threading.Lock()
 
     def slugs(self) -> list[str]:
+        """Return the slugs of registered packs."""
         if not self.packs_dir.is_dir():
             return []
         found = sorted(
@@ -65,5 +66,6 @@ class PackRegistry:
             return pack
 
     def clear(self) -> None:
+        """Forget all loaded packs."""
         with self._lock:
             self._cache.clear()

@@ -98,6 +98,7 @@ def _cmd_schema(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the `geokit` argument parser."""
     parser = argparse.ArgumentParser(prog="geokit", description="GeoKit content pack tools")
     parser.add_argument(
         "--packs-dir", type=Path, default=Path("packs"), help="packs folder (default: ./packs)"
@@ -125,6 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Run the CLI and return its exit code."""
     args = build_parser().parse_args(argv)
     return int(args.func(args))
 

@@ -92,12 +92,14 @@ class InclusionRules(_Strict):
         return self
 
 
+# Vocabulary file locations of a pack.
 class Vocab(_Strict):
     aliases: RelPath | None = None
     gate_terms: RelPath | None = None
     protected_entities: RelPath | None = None
 
 
+# Prompt template locations of a pack.
 class Prompts(_Strict):
     figure_caption: RelPath | None = None
     answer_synthesis: RelPath | None = None
@@ -105,6 +107,7 @@ class Prompts(_Strict):
     geo_refine: RelPath | None = None
 
 
+# One source importer definition.
 class Importer(_Strict):
     id: Ident
     kind: Literal["sparql", "geojson", "csv"]
@@ -112,6 +115,7 @@ class Importer(_Strict):
     page_size: Annotated[int, Field(ge=1, le=10_000)] = 500
 
 
+# Public map settings of a pack.
 class MapConfig(_Strict):
     center: tuple[Annotated[float, Field(ge=-90, le=90)], Annotated[float, Field(ge=-180, le=180)]]
     zoom: Annotated[int, Field(ge=1, le=20)] = 7
@@ -134,6 +138,7 @@ class SourceSearch(_Strict):
         return self
 
 
+# Requirements a pack places on the engine.
 class Requires(_Strict):
     geokit: str = ">=0.1,<1"
 
